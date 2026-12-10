@@ -1,33 +1,36 @@
-# AI Orchestrator
+# Studai — Project Overview & Architecture
 
-AI Orchestrator, mevcut sağlayıcı oturumlarıyla çalışan yerel bir Windows masaüstü uygulamasıdır. Kullanıcı, uygun uzmanlara görev veren ve sonuçları bir araya getiren tek bir ana ajanla sohbet eder. Ajanın sağlayıcısı, modeli ve rolü uygulama tercihlerinden yönetilir. Oturum açma sağlayıcının resmi aracında tamamlanır.
+**Studai** is a local-first Windows desktop application that orchestrates multiple AI specialist agents using the user's existing official CLI subscriptions. You chat with a single **Main Orchestrator** that automatically delegates specialized subtasks to configured workers and merges their outputs into one coherent response. Providers, models, roles, and execution permissions are configured locally in the app, while sign-in stays inside each provider's official CLI.
 
-## v0.1 incelemesi
+## Provider Access & Compliance
 
-`app.py` Tkinter arayüzünü ve ev dizinindeki JSON tercihlerini yönetiyor. `engine.py` yerel CLI çağrılarını, yönetici planını ve sonuç birleştirmeyi yürütüyor. `BASLAT.bat` Windows giriş noktası. Beş birim testi başlangıçta geçti ve sağlayıcı çağrıları testlerde taklit ediliyor. İncelenen klasörde Git deposu bulunmadığı için bu klasörde worktree oluşturulamıyor.
-
-Dört sabit rol, sırayla çalışma, geçici boş çalışma dizini ve RAM’de tutulan sohbet geçmişi v0.1’in sınırları. İzin profilleri, proje seçimi, worktree/diff akışı, görev kayıtları, gerçek hesaplarla kabul testi ve Windows paketi eksik. Antigravity için katalog çağrısı mevcut. Codex ve Claude için model kimliği elle seçiliyor.
-
-## Sağlayıcı erişimi
-
-| Sağlayıcı | Resmi entegrasyon | Abonelik ve maliyet sınırı |
+| Provider | Official Integration | Subscription & Cost Boundary |
 | --- | --- | --- |
-| OpenAI Codex | `codex login`, `codex exec` ve özel istemciler için JSONL App Server. CLI ve App Server, yerel oturumu kullanır. App Server `model/list` sağlar. | Uygun ChatGPT hesabı yerel CLI oturumunda kullanılabilir. API anahtarıyla oturum ayrı faturalandırma yoludur. Bu makinede `codex login status` ChatGPT oturumunu doğruladı. |
-| Google Antigravity | Resmi `agy` tarayıcı girişi, `agy models`, `/usage`, headless CLI ve workspace MCP yapılandırması. | Kişisel Google hesabı resmi Antigravity yürütücüsünde kullanılır. v0.3’te ana ajan, seçili modeli bu yürütücüde çalıştırır ve uzmanlara MCP aracıyla görev verir. Google AI Ultra’nın katılımcı üçüncü taraf uygulamalardaki Gemini erişimi ayrı bir entegrasyondur. |
-| Claude Code | Kullanıcı resmi `claude auth login` akışında giriş yapabilir. `claude -p` ve Agent SDK programatik yüzeylerdir. | Anthropic, kullanıcının değiştirilmemiş Claude Code ikilisine kendi aboneliğiyle giriş yapmasına izin veriyor. Ürünlerde ikiliyi çalıştırma ticari koşullara tabi. Uygulamaya Claude.ai girişi ekleme ve tüketici kimlik bilgileriyle kullanıcı adına istek yönlendirme kısıtlı. Genel dağıtım ve Agent SDK için abonelik kullanımı ayrıca doğrulanmalı. Desteklenen ürün entegrasyonu için API/Cloud kimlik doğrulaması ayrı faturalandırılabilir. |
+| **OpenAI Codex** | `codex login`, `codex exec`, and stdio JSON-RPC `app-server` (`model/list`, `account/rateLimits/read`). Both CLI and App Server use the local session. | Eligible ChatGPT accounts work via the local CLI session. Paid API keys are a separate billing path and are stripped from child process environments (`provider_env`). |
+| **Google Antigravity** | Official `agy` browser sign-in, `agy models`, `/usage`, headless `stream-json` CLI, and workspace MCP configuration. | Uses the user's personal Google account in the official Antigravity runner with `useG1Credits: false`. When selected as Main Orchestrator, the agent delegates tasks via a scoped localhost MCP tool (`delegate_tasks`). |
+| **Claude Code** | Official `claude auth login`, `claude auth status --json`, and non-interactive `claude -p`. | Anthropic permits signing into the unmodified Claude Code binary with a supported Claude subscription. Studai never embeds Claude.ai login flows or collects consumer credentials; paid API env vars are stripped. |
 
-Kaynaklar 10 Aralık 2026 tarihinde incelendi. [Codex kimlik doğrulama](https://learn.chatgpt.com/docs/auth) · [Codex headless](https://learn.chatgpt.com/docs/non-interactive-mode) · [Codex App Server](https://learn.chatgpt.com/docs/app-server) · [Codex SDK](https://learn.chatgpt.com/docs/codex-sdk) · [Antigravity kimlik doğrulama](https://antigravity.google/docs/install/) · [Antigravity kullanım koşulları SSS](https://antigravity.google/docs/faq/) · [Claude Code koşulları](https://code.claude.com/docs/en/legal-and-compliance) · [Claude Code CLI](https://code.claude.com/docs/en/cli-reference)
+References reviewed December 10, 2026:
+[Codex Auth](https://learn.chatgpt.com/docs/auth) · [Codex Headless](https://learn.chatgpt.com/docs/non-interactive-mode) · [Codex App Server](https://learn.chatgpt.com/docs/app-server) · [Codex SDK](https://learn.chatgpt.com/docs/codex-sdk) · [Antigravity Install](https://antigravity.google/docs/install/) · [Antigravity FAQ](https://antigravity.google/docs/faq/) · [Antigravity MCP](https://antigravity.google/docs/mcp/) · [Claude Code Legal](https://code.claude.com/docs/en/legal-and-compliance) · [Claude Code CLI](https://code.claude.com/docs/en/cli-reference)
 
-## OpenCode ve Claw Orchestrator
+## Architecture (v0.4.0)
 
-**OpenCode** model kataloğu, ChatGPT bağlantısı ve kullanıcının yerel Claude Code ikilisini başlatan Claude Agent sağlayıcısını belgeliyor. TypeScript SDK oturum, olay akışı ve worktree API’leri sunuyor. OpenCode kendi entegrasyonunu tarif ediyor. AI Orchestrator için sağlayıcı koşulları ayrıca değerlendirildi. İlk sürüm doğrudan yerel CLI’ları çağırarak ek bir çalışma zamanı gereksinimini önlüyor. [Sağlayıcılar](https://opencode.ai/docs/providers/) · [SDK](https://opencode.ai/docs/build/sdk/)
+- **Native Rust + Tauri v2 Host (`src-tauri/`)**:
+  - Hosts the local HTML/CSS/JS workspace and embedded variable fonts inside Windows' built-in **Microsoft Edge WebView2** runtime, producing a standalone `~18 MB` Windows executable (`Studai.exe`) with zero Python or Node.js runtime requirements.
+  - Exposes a single JSON IPC command (`studio_request`) and event channel (`studio-changed`) with native OS file/folder pickers (`rfd`), clipboard (`arboard`), and frameless window controls.
+- **Orchestration & Execution Policy (`engine.rs`, `antigravity_manager.rs`)**:
+  - Maps tasks by validated `agent_id` and executes read-only workers concurrently (up to 4 workers) while serializing write-capable workers with a writer lock to prevent file races.
+  - Uses structured JSON planning for Codex and Claude Code orchestrators, and an ephemeral single-use localhost HTTP JSON-RPC MCP server (`delegate_tasks`) when Antigravity is the orchestrator.
+  - Enforces per-agent explicit permissions (`can_write`, `allow_mcp`, `allow_network`) strictly in Rust code: workspace-write mode is only activated when both the agent's `can_write` flag is enabled and a verified user-selected project folder exists.
+- **Provider Adapters (`model_catalog.rs`, `account_status.rs`)**:
+  - Invokes official local CLI binaries directly via structured argument arrays (resolving standalone Windows `codex.exe` / npm vendor binaries and rejecting `.cmd`/`.bat` shims).
+  - Strips paid API key environment variables (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, etc.) before spawning child processes.
+  - Reads live model catalogs (`model/list`, `agy models`, Claude aliases) and subscription quota windows without storing or logging credentials.
+- **Local Persistence (`lib.rs`, `settings.rs`)**:
+  - Stores conversations, workspace paths, attached UTF-8 text snippets, and live task/log events locally in SQLite (`%LOCALAPPDATA%\AI Studio\workspace.sqlite3`).
+  - Stores agent definitions atomically in `~/.ai-orchestrator-v02.json` (with non-destructive migration from legacy `v0.1` configs).
 
-**Claw Orchestrator** çoklu motor oturumları, paralel dağıtım, oturum devri, ACP ve bağımsız doğrulama yaklaşımı için referans. CLI bayraklarını güncel sürümler ve canlı çağrılarla denetleyen araçları var. Çalışma zamanı olarak değerlendirmek için yerel Windows kurulumu ve sağlayıcı koşulları ayrıca doğrulanmalı. [Claw Orchestrator deposu](https://github.com/Enderfga/claw-orchestrator/)
+## Prior Inspiration & References
 
-## Mimari
-
-- Qt WebEngine yerel HTML, CSS, ikon ve yazı tiplerini yükler. QWebChannel köprüsü Python sağlayıcılarını arayüze bağlar. Arka plan görevleri Qt sinyalleriyle arayüzü günceller.
-- Orkestrasyon katmanı görevleri ajan kimliğiyle eşler ve sınırlı sayıda eşzamanlı çağrı açar. Claude Code ve Codex yönetici seçildiğinde yapılandırılmış plan kullanılır. Antigravity yönetici seçildiğinde yerel Antigravity ajanı bir MCP araç çağrısıyla görevleri delege eder ve sonuçları kendi oturumunda alır. [Antigravity CLI MCP](https://antigravity.google/docs/mcp/) · [Antigravity kullanım koşulları SSS](https://antigravity.google/docs/faq/)
-- Sağlayıcı katmanı resmi CLI’ları yerel alt süreç olarak çağırır. Windows’ta Codex için bağımsız ikili kullanılır. Model ve kota sorguları CLI tarafından başlatılan yeni bir stdio App Server oturumundan gelir. Giriş ve anahtar yönetimi sağlayıcıya aittir. Uygulama sağlayıcılar arasında otomatik olarak geçiş yapmaz ve OAuth verisi toplamaz.
-- Gelecekte proje katmanı Git kökünü ve başlangıç commit’ini sabitleyecek, yazabilen görevleri worktree’lere yerleştirecek ve birleştirme öncesi diff ile çakışma adaylarını gösterecek. İzin kararları uygulama kodu ve sağlayıcı politikasıyla uygulanacak.
-- SQLite sohbetleri, seçilen proje yollarını, mesajlarla gönderilen dosya metinlerini ve görev olaylarını yerel kullanıcı profilinde saklar. Sağlayıcıların kendi oturum bilgilerini resmi CLI’ları yönetir.
+- **OpenCode** ([Providers](https://opencode.ai/docs/providers/) · [SDK](https://opencode.ai/docs/build/sdk/)) — Reference for provider catalog discovery and local binary invocation patterns.
+- **Claw Orchestrator** ([Repository](https://github.com/Enderfga/claw-orchestrator/)) — Reference for multi-engine sessions, parallel dispatch, and live CLI flag verification.

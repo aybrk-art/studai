@@ -121,11 +121,7 @@ cargo build --release --manifest-path src-tauri/Cargo.toml
 
 ---
 
-## Türkçe Özet
+## License
 
-**Studai**, Windows için **Rust + Tauri v2 (Edge WebView2)** ile geliştirilmiş yerel bir **çoklu yapay zeka ajan orkestratörüdür**. Tek bir ana yöneticiyle sohbet ederek **OpenAI Codex**, **Google Antigravity** ve **Claude Code** tabanlı uzman ajanlara (ör. *Modelleme / Blender*, *Roblox Studio*, *UI / UX*, *Animasyon*, *Kod İnceleme*) paralel görev dağıtabilir, ajan bazlı **Dosya Yazma**, **MCP** ve **Ağ** izinlerini tek tıkla yönetebilirsiniz.
+Released under the [MIT License](LICENSE) — free to use, modify, and contribute.
 
-- **Kurulum gerektirmez**: Release sayfasındaki tek `Studai.exe` dosyası Python veya Rust kurulu olmadan doğrudan çalışır (yalnızca Windows Edge WebView2 ve kullanmak istediğiniz resmi CLI oturumu yeterlidir).
-- **Ek API maliyeti yok**: Ücretli API ortam değişkenlerini temizler; doğrudan mevcut resmi CLI abonelik oturumlarınızı kullanır.
-- **Türkçe & İngilizce**: Sol alt çubuktan tek tıkla `TR` / `EN` dil değişimi ve koyu/açık tema desteği sunar.
-- **Lisans**: [MIT License](LICENSE) — ücretsiz kullanım ve katkılara açıktır.

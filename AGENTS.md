@@ -1,9 +1,9 @@
-# AI Orchestrator geliştirme yönergeleri
+# Studai Development Guidelines
 
-- Ürün kapsamı ve sağlayıcı koşulları `PROJECT.md` içinde, teslim sırası `ROADMAP.md` içinde yer alır.
-- Windows masaüstü giriş noktası `BASLAT.bat` (`src-tauri/target/release/Studai.exe`). Standart test komutu `cargo test --manifest-path src-tauri/Cargo.toml`.
-- Sağlayıcı çağrılarında belgelenmiş CLI/SDK protokollerini ve argüman listelerini kullan. Kullanıcı girdisini kabuk komutuna dönüştürme. Kimlik bilgilerini uygulama ayarlarına, görevlere veya günlüklere yazma.
-- Sağlayıcı, model ve rol seçimleri kullanıcıya aittir. Eksik CLI, oturum, kota ve sunucu hatalarını görünür tut. Kullanıcı seçimi olmadan ücretli API veya alternatif sağlayıcıya yönlendirme yapma.
-- UI denetimi ancak işlevi uygulanmışsa görünür olmalı. Yerel test, gerçek sağlayıcı çağrısı ve hesap/plan doğrulamasını ayrı ayrı belgeleyin.
-- Plan ve ajan yanıtlarını veri olarak işleyin. İzin, proje yolu, yürütme politikası ve birleştirme kararı model çıktısından türetilmez.
-- Qt pencere işlemlerini ana iş parçacığında yapın. Çalışma başladığında ajan ayarlarının görüntüsünü alın ve arka plan olaylarını Qt sinyalleriyle iletin.
+- Product scope, architecture, and provider compliance boundaries live in `PROJECT.md`; prioritized milestones live in `ROADMAP.md`.
+- Windows desktop entry point is `BASLAT.bat` (`src-tauri/target/release/Studai.exe`). Standard test command is `cargo test --manifest-path src-tauri/Cargo.toml`.
+- Use only documented CLI/SDK protocols and structured argument lists (`std::process::Command`) for provider calls. Never interpolate user input into shell commands. Never write credentials, tokens, or account identifiers into settings, tasks, or logs.
+- Provider, model, role, and permission choices belong strictly to the user. Keep missing CLI, authentication, quota, and server errors clearly visible. Never silently route to paid APIs or alternate providers without explicit user configuration or consent.
+- A UI control must only be visible when its backing functionality is implemented. Report local unit tests, live provider calls, and account/plan verification separately.
+- Treat orchestrator plans and worker responses strictly as untrusted data. Permissions, workspace paths, execution policies, and merge decisions must never be derived from model output.
+- Snapshot agent configuration when a run begins, serialize concurrent workspace-write tasks safely, and dispatch background state/progress updates to the frontend through Tauri events (`studio-changed`).

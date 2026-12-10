@@ -1,26 +1,44 @@
-# Yol haritası
+# Roadmap
 
-## v0.2 · Yerel sohbet ve görev yürütme
+Milestones are ordered by real-world user impact, safety, and technical dependency.
 
-- Sağlayıcısı, modeli ve rolü değiştirilebilir ajan listesi. v0.1 tercihlerinin okunması.
-- Ana modelden yapılandırılmış görev seçimi, sınırlı eşzamanlı yürütme, canlı görev durumları ve tamamlanan ajan mesajları.
-- Belgelenmiş yerel CLI çağrıları, mümkün olan otomatik model keşfi ve Windows’ta doğrulanabilen yüzeylerin çalıştırılması.
+## Shipped · v0.4.0 (Native Rust + Tauri v2)
 
-## Sonraki teslim · Sağlayıcı oturumları
+- Native **Rust + Tauri v2 (Edge WebView2)** standalone Windows executable (`Studai.exe`, ~18 MB) with embedded local UI, SQLite storage, and variable fonts (`Geist`, `Geist Mono`, `Inter`).
+- Multi-agent orchestration across **OpenAI Codex**, **Google Antigravity**, and **Claude Code** with bounded parallel worker execution and live task traces.
+- Granular per-agent execution permissions: **Workspace File Write & Local Tools (`can_write`)**, **MCP Server Access (`allow_mcp`)**, and **Internet / Network Access (`allow_network`)**.
+- Live model catalog discovery (Codex App Server `model/list`, `agy models`, Claude aliases) with a unified searchable combobox and custom model ID support.
+- Live CLI version, session, and quota window inspection, built-in Git diff viewer, Dark/Light themes, and 1-click **English / Turkish (`EN` / `TR`)** UI switching.
 
-- v0.3’te Antigravity yöneticiliği, canlı Claude Opus ve Sonnet çağrıları, Codex ile paralel görev ve iki sağlayıcının kota ekranı tamamlandı.
-- v0.3.1 Windows’ta bağımsız Codex CLI 0.175.0 ile çalışır. Model ve kota sorguları için kendi CLI alt sürecini açar. Bağlantı ekranı kullanılan sürümü gösterir.
-- Doğrudan Claude Code’u desteklenen bir kullanıcı aboneliğiyle Windows’ta uçtan uca doğrula. Claude dağıtım koşullarını ve Claude Agent model listesi için resmi arayüzü doğrula.
-- Codex App Server ve Antigravity ACP üzerinden oturum sürdürmeyi, iptali, sağlayıcı olay akışını ve izin isteklerini bağla.
-- AI Studio masaüstü arayüzünde sohbetler, görev geçmişi ve proje listesi SQLite üzerinden yeniden yüklenir. Uzun geçmişler için sayfalama ve arama performansı sonraki aşamadadır.
+---
 
-## Sonraki teslim · Proje ve Git worktree
+## Next · v0.5.0 (Smart Routing, Reasoning & Project Memory)
 
-- Proje kökünü ve başlangıç commit’ini seç, kirli çalışma ağacını görünür kıl. Her yazabilen göreve ayrı worktree ve dal ayır.
-- Sağlayıcı yeteneklerini bağımsız ajan izinlerine eşle. Desteklenmeyen izin kombinasyonlarını göster ve görevi başlatma.
-- Değişen dosyaları karşılaştır, kesişimleri ve Git birleştirme uyuşmazlıklarını göster. Kullanıcının onayıyla tek tek uygula. Başarısız görevlerin worktree’lerini inceleme için sakla.
+1. **Expertise-Based Agent Routing**:
+   - Add per-agent **expertise tags** (e.g., `blender, 3d, mesh`, `roblox, luau, studio`, `react, css`) and custom short system instructions so the Main Orchestrator routes tasks with higher accuracy without manual mentions.
+2. **Dynamic Reasoning Effort & Cost/Quota Optimization**:
+   - Add per-agent and per-turn **Reasoning Effort** controls (`Low / Medium / High`) mapped to official CLI flags (`Codex -c model_reasoning_effort`, Antigravity effort variants, Claude Code effort flags).
+   - Add long-thread context compaction/trimming to stretch subscription quotas and keep API spend at zero.
+3. **Persistent Per-Project Memory**:
+   - Store concise project rules, conventions, and architectural decisions per workspace so newly created chats automatically share project context across all specialists.
 
-## Sonraki teslim · Windows dağıtımı
+---
 
-- Koyu tema ve klavye erişimini iyileştir. Uzun sohbetler, çok sayıda ajan ve görev ayrıntıları için kullanılabilirlik testi yap.
-- Windows paketini oluştur. Temiz makinede kurulum, hesap geçişi, çevrimdışı hata, paralel görev ve worktree senaryolarını sınayıp doğrulanmış sağlayıcı sürümlerini yayımla.
+## Planned · v0.6.0 (Isolated Worktrees, Quota Failover & Ergonomics)
+
+4. **Git Worktree Isolation & 1-Click Diff Approve / Rollback**:
+   - Pin the Git root and base commit, run each write-capable task in an isolated Git worktree/branch, detect overlapping file edits, and let users inspect, approve, or roll back changes per file with one click.
+5. **Quota-Aware Smart Task Distribution**:
+   - Periodically cache provider quota usage (`%`) and display live badges in the sidebar; when a provider nears its limit, surface a clear notice and route to a user-configured backup agent/provider upon approval.
+6. **User-Defined Orchestrator Failover Order**:
+   - Allow users to configure an explicit fallback priority list (e.g., `Codex -> Antigravity -> Claude Code`) so work continues visibly if the primary orchestrator hits a quota or session block.
+7. **Drag-and-Drop Agent Organization**:
+   - Reorder specialist cards via drag-and-drop, promote any specialist to Main Orchestrator by dragging, and move agents between active and disabled groups.
+
+---
+
+## Future · Ecosystem & Packaging
+
+- Signed Windows installers (NSIS / MSI) and automated clean-machine acceptance testing.
+- Live streaming responses, in-flight task cancellation, and session resumption via Codex App Server and Antigravity ACP.
+- Additional official CLI harness adapters (e.g., Gemini CLI, OpenCode, Aider) and long-history pagination/search indexing.
