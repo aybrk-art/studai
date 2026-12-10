@@ -1,0 +1,726 @@
+//! AI Studio native Rust + Tauri v2 desktop window and local workspace bridge.
+
+pub mod account_status;
+pub mod antigravity_manager;
+pub mod engine;
+pub mod model_catalog;
+pub mod settings;
+
+use account_status::{cli_version, status_text};
+use chrono::Local;
+use engine::{
+    arguments, executable, home_dir, invoke, orchestrate_in_workspace, provider_env,
+    run_command_timeout, Agent, HistoryMessage, TaskEvent, CREATE_NEW_CONSOLE, PROVIDER_NAMES,
+};
+use model_catalog::{list_models, CLAUDE_ALIASES};
+use rusqlite::{params, Connection};
+use serde_json::{json, Value};
+use settings::{load_agents, save_agents};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow, WindowEvent};
+use uuid::Uuid;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+struct BridgeInner {
+    database: PathBuf,
+    busy: Option<String>,
+    agents: BTreeMap<String, Agent>,
+    attachments: Vec<(String, String)>,
+    chat: String,
+    close_after_run: bool,
+}
+
+struct AppState {
+    inner: Mutex<BridgeInner>,
+}
+
+impl BridgeInner {
+    fn new(directory: PathBuf) -> Result<Self, String> {
+        fs::create_dir_all(&directory).map_err(|e| format!("Veri klasörü oluşturulamadı: {e}"))?;
+        let database = directory.join("workspace.sqlite3");
+        let agents = load_agents().unwrap_or_else(|_| settings::default_agents());
+
+        let mut bridge = Self {
+            database,
+            busy: None,
+            agents,
+            attachments: Vec::new(),
+            chat: String::new(),
+            close_after_run: false,
+        };
+
+        {
+            let db = bridge.open_db()?;
+            db.execute_batch(
+                "CREATE TABLE IF NOT EXISTS project(path TEXT PRIMARY KEY);
+                 CREATE TABLE IF NOT EXISTS chat(id TEXT PRIMARY KEY, title TEXT, project TEXT, created TEXT);
+                 CREATE TABLE IF NOT EXISTS event(id INTEGER PRIMARY KEY, chat TEXT, kind TEXT, body TEXT, stamp TEXT);",
+            )
+            .map_err(|e| format!("Veritabanı başlatılamadı: {e}"))?;
+            let existing: Option<String> = db
+                .query_row("SELECT id FROM chat ORDER BY rowid DESC LIMIT 1", [], |row| row.get(0))
+                .ok();
+            if let Some(id) = existing {
+                bridge.chat = id;
+            }
+        }
+        if bridge.chat.is_empty() {
+            bridge.chat = bridge.new_chat("")?;
+        }
+        Ok(bridge)
+    }
+
+    fn open_db(&self) -> Result<Connection, String> {
+        let conn = Connection::open(&self.database)
+            .map_err(|e| format!("Veritabanı açılamadı: {e}"))?;
+        let _ = conn.busy_timeout(Duration::from_secs(15));
+        Ok(conn)
+    }
+
+    fn new_chat(&mut self, project: &str) -> Result<String, String> {
+        let key = Uuid::new_v4().simple().to_string();
+        let now = Local::now().format("%Y-%m-%dT%H:%M:%S%.6f").to_string();
+        let db = self.open_db()?;
+        db.execute(
+            "INSERT INTO chat VALUES(?,?,?,?)",
+            params![key, "Yeni sohbet", project, now],
+        )
+        .map_err(|e| format!("Sohbet oluşturulamadı: {e}"))?;
+        self.attachments.clear();
+        Ok(key)
+    }
+
+    fn record_event(&self, chat: &str, kind: &str, value: &Value) -> Result<(), String> {
+        let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+        let body = serde_json::to_string(value).map_err(|e| e.to_string())?;
+        let db = self.open_db()?;
+        db.execute(
+            "INSERT INTO event(chat,kind,body,stamp) VALUES(?,?,?,?)",
+            params![chat, kind, body, now],
+        )
+        .map_err(|e| format!("Olay kaydedilemedi: {e}"))?;
+        Ok(())
+    }
+
+    fn snapshot(&self) -> Result<Value, String> {
+        let db = self.open_db()?;
+
+        let mut stmt = db
+            .prepare("SELECT id,title,project FROM chat ORDER BY rowid DESC")
+            .map_err(|e| e.to_string())?;
+        let chats: Vec<Value> = stmt
+            .query_map([], |row| {
+                Ok(json!([
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                ]))
+            })
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+
+        let mut estmt = db
+            .prepare("SELECT kind,body,stamp FROM event WHERE chat=? ORDER BY id")
+            .map_err(|e| e.to_string())?;
+        let events: Vec<Value> = estmt
+            .query_map(params![self.chat], |row| {
+                let kind: String = row.get(0)?;
+                let raw_body: String = row.get(1)?;
+                let stamp: String = row.get(2)?;
+                let parsed: Value = serde_json::from_str(&raw_body).unwrap_or(Value::String(raw_body));
+                Ok(json!([kind, parsed, stamp]))
+            })
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+
+        let mut pstmt = db
+            .prepare("SELECT path FROM project ORDER BY path")
+            .map_err(|e| e.to_string())?;
+        let projects: Vec<String> = pstmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+
+        let files: Vec<String> = self.attachments.iter().map(|(n, _)| n.clone()).collect();
+        let os_name = match env::consts::OS {
+            "windows" => "Windows",
+            "macos" => "macOS",
+            "linux" => "Linux",
+            other => other,
+        };
+        let arch_name = match env::consts::ARCH {
+            "x86_64" => "AMD64",
+            "aarch64" => "ARM64",
+            other => other,
+        };
+
+        Ok(json!({
+            "chat": self.chat,
+            "chats": chats,
+            "events": events,
+            "projects": projects,
+            "agents": self.agents,
+            "providers": PROVIDER_NAMES,
+            "busy": self.busy,
+            "files": files,
+            "system": format!("{os_name} {arch_name}"),
+        }))
+    }
+}
+
+fn emit_changed(app: &AppHandle, message: &str) {
+    let _ = app.emit("studio-changed", message);
+}
+
+fn handle_action(
+    app: &AppHandle,
+    window: &WebviewWindow,
+    state: &Arc<AppState>,
+    action: &str,
+    arg: Value,
+) -> Result<Value, String> {
+    match action {
+        "state" => {
+            let guard = state.inner.lock().unwrap();
+            guard.snapshot()
+        }
+        "send" => {
+            let text = arg.as_str().unwrap_or("").to_string();
+            let (chat, question, project_dir, agents_snap, history) = {
+                let mut guard = state.inner.lock().unwrap();
+                if guard.busy.is_some() || text.trim().is_empty() {
+                    return Err("Mesaj boş veya bir görev çalışıyor.".to_string());
+                }
+                let snap = guard.snapshot()?;
+                let chat = guard.chat.clone();
+                let project = snap["chats"]
+                    .as_array()
+                    .and_then(|arr| {
+                        arr.iter().find_map(|c| {
+                            if c[0].as_str() == Some(chat.as_str()) {
+                                c[2].as_str().map(String::from)
+                            } else {
+                                None
+                            }
+                        })
+                    })
+                    .unwrap_or_default();
+
+                let project_in_list = snap["projects"]
+                    .as_array()
+                    .map(|arr| arr.iter().any(|p| p.as_str() == Some(project.as_str())))
+                    .unwrap_or(false);
+                let project_dir = if !project.is_empty() && project_in_list {
+                    let pb = PathBuf::from(&project);
+                    if pb.is_dir() { Some(pb) } else { None }
+                } else {
+                    None
+                };
+
+                let mut question = text.clone();
+                if !project.is_empty() {
+                    question.push_str("\nSeçili proje klasörü: ");
+                    question.push_str(&project);
+                }
+                for (name, content) in &guard.attachments {
+                    question.push_str(&format!("\nEklenmiş metin dosyası {name}:\n{content}\n"));
+                }
+
+                let agents_snap = guard.agents.clone();
+                let main_provider = agents_snap
+                    .get("main")
+                    .map(|a| a.provider.as_str())
+                    .unwrap_or("Codex");
+                executable(main_provider)?;
+
+                let history: Vec<HistoryMessage> = snap["events"]
+                    .as_array()
+                    .map(|arr| {
+                        arr.iter()
+                            .filter_map(|ev| {
+                                let k = ev[0].as_str()?;
+                                if k != "user" && k != "assistant" {
+                                    return None;
+                                }
+                                let content = ev[1]
+                                    .get("context")
+                                    .or_else(|| ev[1].get("text"))
+                                    .and_then(Value::as_str)?
+                                    .to_string();
+                                Some(HistoryMessage {
+                                    role: k.to_string(),
+                                    content,
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+
+                if history.is_empty() {
+                    let title: String = text.trim().chars().take(60).collect();
+                    let db = guard.open_db()?;
+                    let _ = db.execute("UPDATE chat SET title=? WHERE id=?", params![title, chat]);
+                }
+
+                let files: Vec<String> = guard.attachments.iter().map(|(n, _)| n.clone()).collect();
+                guard.busy = Some(chat.clone());
+                guard.attachments.clear();
+                guard.record_event(
+                    &chat,
+                    "user",
+                    &json!({"text": text, "context": question, "files": files}),
+                )?;
+                (chat, question, project_dir, agents_snap, history)
+            };
+            emit_changed(app, "state");
+
+            let app_clone = app.clone();
+            let state_clone = Arc::clone(state);
+            thread::spawn(move || {
+                let record_and_emit = |kind: &str, val: Value| {
+                    let guard = state_clone.inner.lock().unwrap();
+                    let _ = guard.record_event(&chat, kind, &val);
+                    drop(guard);
+                    emit_changed(&app_clone, "state");
+                };
+
+                let outcome = orchestrate_in_workspace(
+                    &question,
+                    &agents_snap,
+                    &history,
+                    project_dir.as_deref(),
+                    &|msg| record_and_emit("log", Value::String(msg.to_string())),
+                    &|agent, prompt, opts| invoke(agent, prompt, opts),
+                    Some(&|ev: TaskEvent| {
+                        let role = agents_snap
+                            .get(&ev.agent_id)
+                            .map(|a| a.role.clone())
+                            .unwrap_or_else(|| ev.agent_id.clone());
+                        record_and_emit(
+                            "task",
+                            json!({
+                                "agent_id": ev.agent_id,
+                                "status": ev.status,
+                                "instruction": ev.instruction,
+                                "detail": ev.detail,
+                                "role": role,
+                            }),
+                        );
+                    }),
+                    4,
+                );
+
+                match outcome {
+                    Ok(answer) => {
+                        let main_agent = &agents_snap["main"];
+                        let model = if main_agent.model.is_empty() {
+                            main_agent.provider.clone()
+                        } else {
+                            main_agent.model.clone()
+                        };
+                        record_and_emit("assistant", json!({"text": answer, "model": model}));
+                    }
+                    Err(err) => {
+                        record_and_emit("error", Value::String(err));
+                    }
+                }
+
+                let should_exit = {
+                    let mut guard = state_clone.inner.lock().unwrap();
+                    guard.busy = None;
+                    guard.close_after_run
+                };
+                emit_changed(&app_clone, "state");
+                if should_exit {
+                    app_clone.exit(0);
+                }
+            });
+            Ok(Value::Null)
+        }
+        "chat" => {
+            let target = arg.as_str().unwrap_or("").to_string();
+            let mut guard = state.inner.lock().unwrap();
+            if !guard.attachments.is_empty() {
+                return Err("Önce ekleri gönder veya kaldır.".to_string());
+            }
+            let snap = guard.snapshot()?;
+            let exists = snap["chats"]
+                .as_array()
+                .map(|arr| arr.iter().any(|r| r[0].as_str() == Some(target.as_str())))
+                .unwrap_or(false);
+            if exists {
+                guard.chat = target;
+            }
+            drop(guard);
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "new" | "project" | "folder" => {
+            {
+                let guard = state.inner.lock().unwrap();
+                if !guard.attachments.is_empty() {
+                    return Err("Önce ekleri gönder veya kaldır.".to_string());
+                }
+            }
+            let chosen = if action == "folder" {
+                let Some(folder) = rfd::FileDialog::new()
+                    .set_title("Proje klasörünü seç")
+                    .pick_folder()
+                else {
+                    return Ok(Value::Null);
+                };
+                folder.to_string_lossy().into_owned()
+            } else {
+                arg.as_str().unwrap_or("").to_string()
+            };
+
+            let mut guard = state.inner.lock().unwrap();
+            if action == "folder" {
+                let db = guard.open_db()?;
+                db.execute("INSERT OR IGNORE INTO project VALUES(?)", params![chosen])
+                    .map_err(|e| e.to_string())?;
+            }
+            let recent: Option<String> = {
+                let db = guard.open_db()?;
+                db.query_row(
+                    "SELECT id FROM chat WHERE project=? ORDER BY rowid DESC LIMIT 1",
+                    params![chosen],
+                    |row| row.get(0),
+                )
+                .ok()
+            };
+            guard.chat = if let Some(id) = recent.filter(|_| action != "new") {
+                id
+            } else {
+                guard.new_chat(&chosen)?
+            };
+            drop(guard);
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "unlist" => {
+            let target = arg.as_str().unwrap_or("");
+            let guard = state.inner.lock().unwrap();
+            let db = guard.open_db()?;
+            db.execute("DELETE FROM project WHERE path=?", params![target])
+                .map_err(|e| e.to_string())?;
+            db.execute("UPDATE chat SET project='' WHERE project=?", params![target])
+                .map_err(|e| e.to_string())?;
+            drop(db);
+            drop(guard);
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "attach" => {
+            let start_dir = arg.as_str().unwrap_or("");
+            let mut picker = rfd::FileDialog::new().set_title("Metin dosyası ekle");
+            if !start_dir.is_empty() {
+                picker = picker.set_directory(start_dir);
+            }
+            let Some(paths) = picker.pick_files() else {
+                return Ok(Value::Null);
+            };
+            let mut additions = Vec::new();
+            for path in paths {
+                let meta = fs::metadata(&path).map_err(|e| format!("Dosya okunamadı: {e}"))?;
+                if meta.len() > 64_000 {
+                    return Err("Dosya başına sınır 64 KB.".to_string());
+                }
+                let raw = fs::read(&path).map_err(|e| format!("Dosya okunamadı: {e}"))?;
+                let text = String::from_utf8(raw)
+                    .map_err(|_| "UTF-8 metin dosyası seç.".to_string())?;
+                let clean = text.strip_prefix('\u{feff}').unwrap_or(&text).to_string();
+                if clean.contains('\0') {
+                    return Err("UTF-8 metin dosyası seç.".to_string());
+                }
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "dosya".to_string());
+                additions.push((name, clean));
+            }
+            let mut guard = state.inner.lock().unwrap();
+            let total: usize = guard
+                .attachments
+                .iter()
+                .chain(additions.iter())
+                .map(|(_, c)| c.chars().count())
+                .sum();
+            if total > 100_000 {
+                return Err("Eklerin toplam sınırı 100.000 karakter.".to_string());
+            }
+            guard.attachments.extend(additions);
+            drop(guard);
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "detach" => {
+            let idx = arg.as_u64().ok_or_else(|| "Geçersiz ek dizini.".to_string())? as usize;
+            let mut guard = state.inner.lock().unwrap();
+            if idx < guard.attachments.len() {
+                guard.attachments.remove(idx);
+            }
+            drop(guard);
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "save" | "delete" => {
+            let mut guard = state.inner.lock().unwrap();
+            let mut updated = guard.agents.clone();
+            if action == "delete" {
+                let key = arg.as_str().unwrap_or("");
+                if key == "main" {
+                    return Err("Ana yönetici gerekli.".to_string());
+                }
+                updated.remove(key);
+            } else {
+                let id_str = arg.get("id").and_then(Value::as_str).unwrap_or("");
+                let key = if id_str.is_empty() {
+                    Uuid::new_v4().simple().to_string()
+                } else {
+                    id_str.to_string()
+                };
+                let provider = arg.get("provider").and_then(Value::as_str).unwrap_or("").to_string();
+                let model = arg.get("model").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                let role = arg.get("role").and_then(Value::as_str).unwrap_or("").trim().to_string();
+                let enabled = key == "main" || arg.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                let can_write = key != "main" && arg.get("can_write").and_then(Value::as_bool).unwrap_or(false);
+                let allow_mcp = key != "main" && arg.get("allow_mcp").and_then(Value::as_bool).unwrap_or(false);
+                let allow_network = key != "main" && arg.get("allow_network").and_then(Value::as_bool).unwrap_or(false);
+                if role.is_empty() {
+                    return Err("Rol adı gir.".to_string());
+                }
+                let agent = Agent::new(provider, model, role, enabled)
+                    .with_permissions(can_write, allow_mcp, allow_network);
+                arguments(&agent)?;
+                updated.insert(key, agent);
+            }
+            save_agents(&updated)?;
+            guard.agents = updated;
+            drop(guard);
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "models" | "quota" | "diff" => {
+            let arr = arg.as_array().ok_or_else(|| "Geçersiz istek.".to_string())?;
+            let token = arr.first().and_then(Value::as_str).unwrap_or("").to_string();
+            let provider = arr.get(1).and_then(Value::as_str).unwrap_or("").to_string();
+            let known_projects: HashSet<String> = if action == "diff" {
+                let guard = state.inner.lock().unwrap();
+                let snap = guard.snapshot()?;
+                snap["projects"]
+                    .as_array()
+                    .map(|p| p.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+                    .unwrap_or_default()
+            } else {
+                HashSet::new()
+            };
+
+            let app_clone = app.clone();
+            let action_owned = action.to_string();
+            thread::spawn(move || {
+                let result: Result<Value, String> = match action_owned.as_str() {
+                    "models" => {
+                        if provider == "Claude Code" {
+                            Ok(json!(CLAUDE_ALIASES))
+                        } else {
+                            list_models(&provider).map(|v| json!(v))
+                        }
+                    }
+                    "quota" => (|| -> Result<Value, String> {
+                        let ver = cli_version(&provider)?;
+                        let st = status_text(&provider)?;
+                        Ok(Value::String(format!("{ver}\n{st}")))
+                    })(),
+                    _ => (|| -> Result<Value, String> {
+                        if provider.is_empty() || !known_projects.contains(&provider) {
+                            return Err("Önce bir proje klasörü seç.".to_string());
+                        }
+                        let mut git_env: HashMap<String, String> = env::vars().collect();
+                        git_env.insert("GIT_TERMINAL_PROMPT".to_string(), "0".to_string());
+                        let out = run_command_timeout(
+                            "git",
+                            &["-C".into(), provider.clone(), "status".into(), "--short".into()],
+                            None,
+                            Some(&git_env),
+                            None,
+                            Duration::from_secs(15),
+                        )
+                        .map_err(|e| {
+                            if e.contains("başlatılamadı") {
+                                "Git aracı PATH üzerinde bulunamadı.".to_string()
+                            } else {
+                                e
+                            }
+                        })?;
+                        if out.status_code != 0 {
+                            let err = out.stderr.trim();
+                            return Err(if err.is_empty() {
+                                "Seçili klasör bir Git deposu değil.".to_string()
+                            } else {
+                                err.to_string()
+                            });
+                        }
+                        let diff = run_command_timeout(
+                            "git",
+                            &[
+                                "-C".into(),
+                                provider,
+                                "diff".into(),
+                                "--no-ext-diff".into(),
+                                "HEAD".into(),
+                            ],
+                            None,
+                            Some(&git_env),
+                            None,
+                            Duration::from_secs(20),
+                        )?;
+                        let combined = format!("{}{}{}", out.stdout, diff.stdout, diff.stderr);
+                        let trimmed: String = combined.chars().take(100_000).collect();
+                        Ok(Value::String(if trimmed.is_empty() {
+                            "Çalışma ağacı temiz.".to_string()
+                        } else {
+                            trimmed
+                        }))
+                    })(),
+                };
+
+                let message = match result {
+                    Ok(value) => json!({"token": token, "value": value}),
+                    Err(error) => json!({"token": token, "error": error}),
+                };
+                emit_changed(&app_clone, &message.to_string());
+            });
+            Ok(Value::Null)
+        }
+        "login" => {
+            let provider = arg.as_str().unwrap_or("");
+            if !PROVIDER_NAMES.contains(&provider) {
+                return Err("Geçersiz sağlayıcı.".to_string());
+            }
+            let binary = executable(provider)?;
+            let login_args: &[&str] = match provider {
+                "Claude Code" => &["auth", "login"],
+                "Codex" => &["login"],
+                _ => &[],
+            };
+            let mut cmd = Command::new(&binary);
+            cmd.args(login_args).env_clear().envs(provider_env(provider));
+            #[cfg(windows)]
+            {
+                cmd.creation_flags(CREATE_NEW_CONSOLE);
+            }
+            cmd.spawn()
+                .map_err(|e| format!("Giriş terminali açılamadı: {e}"))?;
+            Ok(Value::Null)
+        }
+        "copy" => {
+            let text = arg.as_str().unwrap_or("").to_string();
+            let mut cb = arboard::Clipboard::new()
+                .map_err(|e| format!("Panoya erişilemedi: {e}"))?;
+            cb.set_text(text)
+                .map_err(|e| format!("Panoya kopyalanamadı: {e}"))?;
+            Ok(Value::Null)
+        }
+        "window" => {
+            match arg.as_str().unwrap_or("") {
+                "min" => {
+                    let _ = window.minimize();
+                }
+                "max" => {
+                    if window.is_maximized().unwrap_or(false) {
+                        let _ = window.unmaximize();
+                    } else {
+                        let _ = window.maximize();
+                    }
+                }
+                "close" => {
+                    let _ = window.close();
+                }
+                "move" => {
+                    let _ = window.start_dragging();
+                }
+                "resize" => {
+                    let _ = window
+                        .as_ref()
+                        .window()
+                        .start_resize_dragging(tauri_runtime::ResizeDirection::SouthEast);
+                }
+                _ => {}
+            }
+            Ok(Value::Null)
+        }
+        _ => Err("Bilinmeyen işlem.".to_string()),
+    }
+}
+
+#[tauri::command]
+async fn studio_request(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    action: String,
+    payload: String,
+) -> Result<String, String> {
+    let state_clone = Arc::clone(state.inner());
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let arg: Value = match serde_json::from_str(&payload) {
+            Ok(v) => v,
+            Err(e) => return json!({"error": e.to_string()}).to_string(),
+        };
+        match handle_action(&app, &window, &state_clone, &action, arg) {
+            Ok(val) => json!({"value": val}).to_string(),
+            Err(err) => json!({"error": err}).to_string(),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(result)
+}
+
+pub fn run() {
+    let data_dir = env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(home_dir)
+        .join("AI Studio");
+
+    let bridge = BridgeInner::new(data_dir).expect("AI Studio veritabanı başlatılamadı");
+    let app_state = Arc::new(AppState {
+        inner: Mutex::new(bridge),
+    });
+
+    tauri::Builder::default()
+        .manage(Arc::clone(&app_state))
+        .invoke_handler(tauri::generate_handler![studio_request])
+        .setup(|app| {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.show();
+                let _ = win.set_focus();
+            }
+            Ok(())
+        })
+        .on_window_event(move |window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let mut guard = app_state.inner.lock().unwrap();
+                if guard.busy.is_some() {
+                    guard.close_after_run = true;
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("AI Studio başlatılırken hata oluştu");
+}

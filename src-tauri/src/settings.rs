@@ -1,0 +1,162 @@
+//! Read v0.1 preferences and save agent settings atomically.
+
+use crate::engine::{default_agent_specs, default_role_name, home_dir, is_valid_agent_id, Agent, PROVIDER_NAMES};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use tempfile::NamedTempFile;
+
+pub fn config_path() -> PathBuf {
+    home_dir().join(".ai-orchestrator-v02.json")
+}
+
+pub fn legacy_config_path() -> PathBuf {
+    home_dir().join(".ai-orchestrator-v01.json")
+}
+
+pub fn default_agents() -> BTreeMap<String, Agent> {
+    let mut map = BTreeMap::new();
+    for (key, provider, model) in default_agent_specs() {
+        map.insert(
+            key.to_string(),
+            Agent::new(provider, model, default_role_name(key), provider != "Claude Code"),
+        );
+    }
+    map
+}
+
+pub fn load_agents() -> Result<BTreeMap<String, Agent>, String> {
+    load_agents_from(&config_path(), &legacy_config_path())
+}
+
+pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<String, Agent>, String> {
+    let defaults = default_agents();
+    let legacy = !path.exists();
+    let target = if legacy { legacy_path } else { path };
+
+    let raw = match fs::read_to_string(target) {
+        Ok(content) => content,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(defaults),
+        Err(e) => return Err(format!("Ayar dosyası okunamadı: {e}")),
+    };
+
+    let payload: Value = serde_json::from_str(&raw).map_err(|_| "Ayar dosyası geçersiz.".to_string())?;
+    let Some(obj) = payload.as_object() else {
+        return Err("Ayar dosyası geçersiz.".to_string());
+    };
+    let records = if legacy {
+        obj
+    } else {
+        obj.get("agents")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "Ajan listesi geçersiz.".to_string())?
+    };
+
+    let mut agents = if legacy { defaults.clone() } else { BTreeMap::new() };
+    for (key, record) in records {
+        if !is_valid_agent_id(key) {
+            return Err("Ajan kaydı geçersiz.".to_string());
+        }
+        let Some(rec) = record.as_object() else {
+            return Err("Ajan kaydı geçersiz.".to_string());
+        };
+        let fallback = defaults
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| Agent::new("Codex", "", key.as_str(), true));
+
+        let provider = match rec.get("provider") {
+            Some(Value::String(s)) => s.clone(),
+            None => fallback.provider.clone(),
+            _ => return Err("Ajanın sağlayıcısı, modeli veya rolü geçersiz.".to_string()),
+        };
+        let model = match rec.get("model") {
+            Some(Value::String(s)) => s.clone(),
+            None => fallback.model.clone(),
+            _ => return Err("Ajanın sağlayıcısı, modeli veya rolü geçersiz.".to_string()),
+        };
+        let role = match rec.get("role") {
+            Some(Value::String(s)) => s.clone(),
+            None => fallback.role.clone(),
+            _ => return Err("Ajanın sağlayıcısı, modeli veya rolü geçersiz.".to_string()),
+        };
+        let enabled = match rec.get("enabled") {
+            Some(Value::Bool(b)) => *b,
+            None => true,
+            _ => return Err("Ajanın rolü veya etkinlik durumu geçersiz.".to_string()),
+        };
+        let can_write = match rec.get("can_write") {
+            Some(Value::Bool(b)) => key != "main" && *b,
+            None => false,
+            _ => return Err("Ajanın yazma izni geçersiz.".to_string()),
+        };
+        let allow_mcp = match rec.get("allow_mcp") {
+            Some(Value::Bool(b)) => key != "main" && *b,
+            None => false,
+            _ => return Err("Ajanın MCP izni geçersiz.".to_string()),
+        };
+        let allow_network = match rec.get("allow_network") {
+            Some(Value::Bool(b)) => key != "main" && *b,
+            None => false,
+            _ => return Err("Ajanın ağ izni geçersiz.".to_string()),
+        };
+
+        if !PROVIDER_NAMES.contains(&provider.as_str()) {
+            return Err("Ajanın sağlayıcısı, modeli veya rolü geçersiz.".to_string());
+        }
+        if role.trim().is_empty() {
+            return Err("Ajanın rolü veya etkinlik durumu geçersiz.".to_string());
+        }
+
+        agents.insert(
+            key.clone(),
+            Agent::new(provider, model, role, key == "main" || enabled)
+                .with_permissions(can_write, allow_mcp, allow_network),
+        );
+    }
+
+    agents.entry("main".to_string()).or_insert_with(|| defaults["main"].clone());
+    Ok(agents)
+}
+
+pub fn save_agents(agents: &BTreeMap<String, Agent>) -> Result<(), String> {
+    save_agents_to(agents, &config_path())
+}
+
+pub fn save_agents_to(agents: &BTreeMap<String, Agent>, path: &Path) -> Result<(), String> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent).map_err(|e| format!("Ayar klasörü oluşturulamadı: {e}"))?;
+    let mut temp = NamedTempFile::new_in(parent).map_err(|e| format!("Geçici ayar dosyası açılamadı: {e}"))?;
+    let body = serde_json::to_string_pretty(&json!({"agents": agents}))
+        .map_err(|e| format!("Ayarlar serileştirilemedi: {e}"))?;
+    temp.write_all(body.as_bytes())
+        .and_then(|_| temp.write_all(b"\n"))
+        .and_then(|_| temp.flush())
+        .map_err(|e| format!("Ayarlar yazılamadı: {e}"))?;
+    temp.persist(path).map_err(|e| format!("Ayarlar kaydedilemedi: {e}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_settings_migrate_and_preserve_added_and_deleted_agents() {
+        let dir = TempDir::new().unwrap();
+        let current = dir.path().join("v02.json");
+        let legacy = dir.path().join("v01.json");
+        fs::write(&legacy, r#"{"main": {"provider": "Codex", "model": "custom"}}"#).unwrap();
+
+        let mut agents = load_agents_from(&current, &legacy).unwrap();
+        assert_eq!(agents["main"], Agent::new("Codex", "custom", "Ana yönetici", true));
+        agents.remove("ui");
+        agents.insert("animation".to_string(), Agent::new("Codex", "", "Özel animasyon", false));
+        save_agents_to(&agents, &current).unwrap();
+        assert_eq!(load_agents_from(&current, &legacy).unwrap(), agents);
+        assert!(legacy.exists());
+    }
+}

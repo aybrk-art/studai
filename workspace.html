@@ -5,103 +5,126 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self' qrc:; script-src 'self' qrc:; style-src 'self' 'unsafe-inline'; connect-src 'none'; object-src 'none'"
+      content="default-src 'self' ipc: http://ipc.localhost https://ipc.localhost qrc:; script-src 'self' qrc:; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost https://ipc.localhost; object-src 'none'"
     />
-    <title>AI Studio</title>
+    <title>Studai</title>
+    <link rel="icon" type="image/png" href="assets/logo.png" />
     <link rel="stylesheet" href="workspace.css" />
   </head>
   <body>
     <header>
-      <strong><i>deployed_code</i> AI Studio</strong><em>/</em
-      ><button id="topProject"></button
-      ><button id="search">
-        <i>search</i> Çalışma alanında ara <kbd>Ctrl K</kbd>
+      <div class="brandBar">
+        <strong><img class="brandLogo" src="assets/logo.png" alt="" /> Studai</strong>
+        <em>/</em>
+        <button id="topProject" class="wsPill"></button>
+      </div>
+      <button id="search">
+        <span class="searchLabel"><i>search</i> Çalışma alanında ara…</span>
+        <kbd>Ctrl+K</kbd>
       </button>
       <div class="right">
-        <button id="leftToggle" title="Gezinme paneli">
+        <button id="leftToggle" class="iconToggle" title="Gezinme paneli">
           <i>dock_to_left</i></button
-        ><button id="rightToggle" title="Ajan paneli">
+        ><button id="rightToggle" class="iconToggle" title="Ajan paneli">
           <i>dock_to_right</i></button
-        ><button id="theme" title="Temayı değiştir"><i>contrast</i></button
-        ><em>|</em><button data-win="min" title="Küçült"><i>minimize</i></button
-        ><button data-win="max" title="Büyüt veya geri yükle">
+        ><button id="theme" class="iconToggle" title="Temayı değiştir"><i>contrast</i></button
+        ><span class="divider"></span><button class="winBtn" data-win="min" title="Küçült"><i>minimize</i></button
+        ><button class="winBtn" data-win="max" title="Büyüt veya geri yükle">
           <i>crop_square</i></button
-        ><button data-win="close" title="Kapat"><i>close</i></button>
+        ><button class="winBtn winClose" data-win="close" title="Kapat"><i>close</i></button>
       </div>
     </header>
     <div id="layout">
       <aside id="left">
-        <button id="newChat" class="box">
-          <i>add</i> Yeni sohbet <kbd>Ctrl N</kbd>
-        </button>
-        <nav></nav>
-        <section>
-          <h4>
-            Çalışma alanları<button id="addProject" title="Proje klasörü ekle">
-              <i>add</i>
-            </button>
-          </h4>
-          <div id="projects"></div>
-        </section>
-        <section class="history">
-          <h4>Sohbet geçmişi</h4>
-          <div id="chats"></div>
-        </section>
-        <button id="settings">
-          <i>settings</i> Görünüm <small>AI Studio</small>
-        </button>
+        <div class="leftScroll">
+          <button id="newChat" class="box">
+            <span class="btnLead"><i>add</i> Yeni sohbet</span>
+            <kbd>Ctrl+N</kbd>
+          </button>
+          <nav aria-label="Çalışma alanı gezinmesi"></nav>
+          <section>
+            <h4>
+              <span>Çalışma alanları</span>
+              <button id="addProject" title="Proje klasörü ekle">
+                <i>add</i>
+              </button>
+            </h4>
+            <div id="projects"></div>
+          </section>
+          <section class="history">
+            <h4><span>Sohbet geçmişi</span></h4>
+            <div id="chats"></div>
+          </section>
+        </div>
+        <div class="leftFooter">
+          <button id="settings">
+            <i>settings</i><span id="settingsLabel">Görünüm</span>
+          </button>
+          <div class="footMeta">
+            <button type="button" id="langToggle" class="langBtn" title="Dil değiştir / Switch language">TR</button>
+            <small>v0.4.0</small>
+          </div>
+        </div>
       </aside>
-      <div class="grip" data-side="left"></div>
+      <div class="grip" data-side="left" title="Boyutlandırmak için sürükle"></div>
       <main>
         <div class="context">
-          <button id="manager" class="chip"></button
-          ><button id="projectChip" class="chip"></button
-          ><small id="runState"></small>
+          <div class="contextLeft">
+            <button id="manager" class="chip"></button>
+            <button id="projectChip" class="chip chipSubtle"></button>
+          </div>
+          <span id="runState" class="statusPill"></span>
         </div>
         <div id="feed"></div>
-        <div id="composer">
-          <div id="files"></div>
-          <textarea
-            id="prompt"
-            aria-label="Mesaj"
-            placeholder="Yöneticiye mesaj yaz…"
-            rows="2"
-          ></textarea>
-          <div class="tools">
-            <button id="attach"><i>attach_file</i> Dosya ekle</button
-            ><button id="team"><i>alternate_email</i> Ajanlar</button
-            ><button id="send" title="Gönder · Ctrl+Enter">
-              <i>arrow_upward</i>
-            </button>
+        <div class="composerWrap">
+          <div id="composer">
+            <div id="files"></div>
+            <textarea
+              id="prompt"
+              aria-label="Mesaj"
+              placeholder="Yöneticiye mesaj yaz…"
+              rows="2"
+            ></textarea>
+            <div class="tools">
+              <div class="toolsLeft">
+                <button id="attach"><i>attach_file</i> Dosya ekle</button>
+                <button id="team"><i>alternate_email</i> Ajanlar</button>
+              </div>
+              <button id="send" title="Gönder · Ctrl+Enter" aria-label="Mesajı gönder">
+                <i>arrow_upward</i>
+              </button>
+            </div>
           </div>
         </div>
       </main>
-      <div class="grip" data-side="right"></div>
+      <div class="grip" data-side="right" title="Boyutlandırmak için sürükle"></div>
       <aside id="right">
         <div class="activityTitle">
-          <i>activity_zone</i><b>Canlı ajan aktivitesi</b>
+          <b>Canlı ajan aktivitesi</b>
+          <small id="activityMeta"></small>
         </div>
         <div id="activity"></div>
       </aside>
     </div>
     <footer>
-      <span id="foot"></span
-      ><span
-        >UTF-8 · <span id="system"></span>
+      <span id="foot"></span>
+      <span class="footRight">
+        UTF-8 · <span id="system"></span>
         <button id="size" title="Pencereyi boyutlandır">
           <i>drag_handle</i>
-        </button></span
-      >
+        </button>
+      </span>
     </footer>
-    <dialog>
-      <div class="dialoghead">
-        <h2></h2>
-        <button id="dismiss" title="Kapat"><i>close</i></button>
+    <div id="modalOverlay" class="modalOverlay hidden">
+      <div id="dialog" role="dialog" aria-modal="true" tabindex="-1">
+        <div class="dialoghead">
+          <h2></h2>
+          <button type="button" id="dismiss" title="Kapat"><i>close</i></button>
+        </div>
+        <div id="dialogBody"></div>
       </div>
-      <div id="dialogBody"></div>
-    </dialog>
+    </div>
     <div id="notice" role="status"></div>
-    <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
     <script src="workspace.js"></script>
   </body>
 </html>

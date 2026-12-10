@@ -1,2 +1,20 @@
+# Build & runtime outputs
 __pycache__/
 *.py[cod]
+src-tauri/target/
+src-tauri/gen/
+ui/
+
+# Private local tooling, databases & user configs (never push accounts/state)
+.agents/
+*.sqlite3
+*.db
+.env
+.env.*
+.ai-orchestrator-*.json
+
+# Keep raw standalone brand icon assets hidden from source repository
+# (baked into compiled Studai.exe releases; build.rs supplies a fallback for source builds)
+src-tauri/icons/icon.ico
+src-tauri/icons/icon.png
+assets/logo.png
