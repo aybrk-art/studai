@@ -13,6 +13,7 @@
   <img src="https://img.shields.io/badge/Core-Rust%20%2B%20Tauri%20v2-DEA584?style=flat-square&logo=rust" alt="Rust + Tauri v2" />
   <img src="https://img.shields.io/badge/Providers-Codex%20%7C%20Antigravity%20%7C%20Claude%20Code-7DD3FC?style=flat-square" alt="Supported Providers" />
   <img src="https://img.shields.io/badge/Languages-English%20%7C%20T%C3%BCrk%C3%A7e-34D399?style=flat-square" alt="English and Turkish" />
+  <img src="https://img.shields.io/badge/License-MIT-FCD34D?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/Version-v0.4.0-A78BFA?style=flat-square" alt="Version v0.4.0" />
 </p>
 
@@ -58,6 +59,8 @@ No Python, Rust, or Node.js installation is required to run the release binary.
    - **Google Antigravity**: `agy`
    - **Claude Code**: `claude auth login`
 4. Run **`Studai.exe`**, select a project folder, configure your specialist agents, and start chatting.
+
+> **Windows SmartScreen Note**: Because `Studai.exe` is an unsigned open-source binary, Windows may display *"Windows protected your PC"* on first launch. Click **More info → Run anyway** (or build directly from source below).
 
 ### Option 2 — Build From Source
 Requirements: **Rust (MSVC toolchain)** and **Windows 10/11**.
@@ -125,3 +128,4 @@ cargo build --release --manifest-path src-tauri/Cargo.toml
 - **Kurulum gerektirmez**: Release sayfasındaki tek `Studai.exe` dosyası Python veya Rust kurulu olmadan doğrudan çalışır (yalnızca Windows Edge WebView2 ve kullanmak istediğiniz resmi CLI oturumu yeterlidir).
 - **Ek API maliyeti yok**: Ücretli API ortam değişkenlerini temizler; doğrudan mevcut resmi CLI abonelik oturumlarınızı kullanır.
 - **Türkçe & İngilizce**: Sol alt çubuktan tek tıkla `TR` / `EN` dil değişimi ve koyu/açık tema desteği sunar.
+- **Lisans**: [MIT License](LICENSE) — ücretsiz kullanım ve katkılara açıktır.

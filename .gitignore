@@ -1,6 +1,4 @@
 # Build & runtime outputs
-__pycache__/
-*.py[cod]
 src-tauri/target/
 src-tauri/gen/
 ui/
