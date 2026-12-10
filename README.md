@@ -22,7 +22,7 @@
 **Studai** is a lightweight, local-first **multi-agent AI desktop workspace** built with **Rust** and **Tauri v2 (Edge WebView2)**. Instead of paying separate API bills or jumping between terminal windows, you chat with one **Main Orchestrator** that automatically delegates specialized subtasks—in parallel—to custom AI agents powered by your official local CLIs (**OpenAI Codex CLI**, **Google Antigravity**, and **Claude Code**).
 
 <p align="center">
-  <img src="screenshots/workspace-dark.png" alt="Studai Dark Mode Workspace" width="100%" />
+  <img src="screenshots/workspace-dark.png?v=0.4.0-en" alt="Studai Dark Mode Workspace" width="100%" />
 </p>
 
 ---
@@ -42,7 +42,7 @@
 - **Bilingual UI (Turkish & English) + Dark / Light Themes**: Instant 1-click `TR` / `EN` language switch and obsidian dark / soft light desktop themes with full Turkish variable typography (`Geist`, `Geist Mono`, `Inter`).
 
 <p align="center">
-  <img src="screenshots/workspace-light.png" alt="Studai Light Mode Workspace" width="100%" />
+  <img src="screenshots/workspace-light.png?v=0.4.0-en" alt="Studai Light Mode Workspace" width="100%" />
 </p>
 
 ---
