@@ -243,7 +243,7 @@ const I18N = {
   },
 };
 
-let lang = localStorage.lang === "en" ? "en" : "tr";
+let lang = localStorage.lang === "tr" ? "tr" : "en";
 
 function t(key, vars = null) {
   let str = (I18N[lang] && I18N[lang][key]) || I18N.tr[key] || key;
@@ -575,7 +575,9 @@ async function render() {
     .map(([id, title]) =>
       button(
         "history",
-        title === "Yeni sohbet" ? t("newChat") : title,
+        title === "Yeni sohbet" || title === "New conversation"
+          ? t("newChat")
+          : title,
         "chat_bubble",
         id,
         id === S.chat ? "active" : "",
@@ -1410,7 +1412,9 @@ async function act(cmd, val = "") {
           const rows = [
             ...S.chats.map(([k, title]) => [
               "history",
-              title === "Yeni sohbet" ? t("newChat") : title,
+              title === "Yeni sohbet" || title === "New conversation"
+                ? t("newChat")
+                : title,
               "chat_bubble",
               k,
             ]),

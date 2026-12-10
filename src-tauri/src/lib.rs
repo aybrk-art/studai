@@ -92,7 +92,7 @@ impl BridgeInner {
         let db = self.open_db()?;
         db.execute(
             "INSERT INTO chat VALUES(?,?,?,?)",
-            params![key, "Yeni sohbet", project, now],
+            params![key, "New conversation", project, now],
         )
         .map_err(|e| format!("Sohbet oluşturulamadı: {e}"))?;
         self.attachments.clear();

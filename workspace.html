@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="tr">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -19,54 +19,54 @@
         <button id="topProject" class="wsPill"></button>
       </div>
       <button id="search">
-        <span class="searchLabel"><i>search</i> Çalışma alanında ara…</span>
+        <span class="searchLabel"><i>search</i> Search workspace…</span>
         <kbd>Ctrl+K</kbd>
       </button>
       <div class="right">
-        <button id="leftToggle" class="iconToggle" title="Gezinme paneli">
+        <button id="leftToggle" class="iconToggle" title="Toggle navigation sidebar">
           <i>dock_to_left</i></button
-        ><button id="rightToggle" class="iconToggle" title="Ajan paneli">
+        ><button id="rightToggle" class="iconToggle" title="Toggle live agent activity">
           <i>dock_to_right</i></button
-        ><button id="theme" class="iconToggle" title="Temayı değiştir"><i>contrast</i></button
-        ><span class="divider"></span><button class="winBtn" data-win="min" title="Küçült"><i>minimize</i></button
-        ><button class="winBtn" data-win="max" title="Büyüt veya geri yükle">
+        ><button id="theme" class="iconToggle" title="Toggle light / dark theme"><i>contrast</i></button
+        ><span class="divider"></span><button class="winBtn" data-win="min" title="Minimize"><i>minimize</i></button
+        ><button class="winBtn" data-win="max" title="Maximize or restore">
           <i>crop_square</i></button
-        ><button class="winBtn winClose" data-win="close" title="Kapat"><i>close</i></button>
+        ><button class="winBtn winClose" data-win="close" title="Close"><i>close</i></button>
       </div>
     </header>
     <div id="layout">
       <aside id="left">
         <div class="leftScroll">
           <button id="newChat" class="box">
-            <span class="btnLead"><i>add</i> Yeni sohbet</span>
+            <span class="btnLead"><i>add</i> New conversation</span>
             <kbd>Ctrl+N</kbd>
           </button>
-          <nav aria-label="Çalışma alanı gezinmesi"></nav>
+          <nav aria-label="Workspace navigation"></nav>
           <section>
             <h4>
-              <span>Çalışma alanları</span>
-              <button id="addProject" title="Proje klasörü ekle">
+              <span>Workspaces</span>
+              <button id="addProject" title="Add project folder">
                 <i>add</i>
               </button>
             </h4>
             <div id="projects"></div>
           </section>
           <section class="history">
-            <h4><span>Sohbet geçmişi</span></h4>
+            <h4><span>Conversation history</span></h4>
             <div id="chats"></div>
           </section>
         </div>
         <div class="leftFooter">
           <button id="settings">
-            <i>settings</i><span id="settingsLabel">Görünüm</span>
+            <i>settings</i><span id="settingsLabel">Appearance</span>
           </button>
           <div class="footMeta">
-            <button type="button" id="langToggle" class="langBtn" title="Dil değiştir / Switch language">TR</button>
+            <button type="button" id="langToggle" class="langBtn" title="Switch language / Dil değiştir">EN</button>
             <small>v0.4.0</small>
           </div>
         </div>
       </aside>
-      <div class="grip" data-side="left" title="Boyutlandırmak için sürükle"></div>
+      <div class="grip" data-side="left" title="Drag to resize"></div>
       <main>
         <div class="context">
           <div class="contextLeft">
@@ -81,26 +81,26 @@
             <div id="files"></div>
             <textarea
               id="prompt"
-              aria-label="Mesaj"
-              placeholder="Yöneticiye mesaj yaz…"
+              aria-label="Message"
+              placeholder="Message Orchestrator…"
               rows="2"
             ></textarea>
             <div class="tools">
               <div class="toolsLeft">
-                <button id="attach"><i>attach_file</i> Dosya ekle</button>
-                <button id="team"><i>alternate_email</i> Ajanlar</button>
+                <button id="attach"><i>attach_file</i> Attach</button>
+                <button id="team"><i>alternate_email</i> Agents</button>
               </div>
-              <button id="send" title="Gönder · Ctrl+Enter" aria-label="Mesajı gönder">
+              <button id="send" title="Send · Ctrl+Enter" aria-label="Send message">
                 <i>arrow_upward</i>
               </button>
             </div>
           </div>
         </div>
       </main>
-      <div class="grip" data-side="right" title="Boyutlandırmak için sürükle"></div>
+      <div class="grip" data-side="right" title="Drag to resize"></div>
       <aside id="right">
         <div class="activityTitle">
-          <b>Canlı ajan aktivitesi</b>
+          <b>Live agent activity</b>
           <small id="activityMeta"></small>
         </div>
         <div id="activity"></div>
@@ -110,7 +110,7 @@
       <span id="foot"></span>
       <span class="footRight">
         UTF-8 · <span id="system"></span>
-        <button id="size" title="Pencereyi boyutlandır">
+        <button id="size" title="Resize window">
           <i>drag_handle</i>
         </button>
       </span>
@@ -119,7 +119,7 @@
       <div id="dialog" role="dialog" aria-modal="true" tabindex="-1">
         <div class="dialoghead">
           <h2></h2>
-          <button type="button" id="dismiss" title="Kapat"><i>close</i></button>
+          <button type="button" id="dismiss" title="Close"><i>close</i></button>
         </div>
         <div id="dialogBody"></div>
       </div>
