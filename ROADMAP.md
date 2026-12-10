@@ -12,7 +12,7 @@
 - v0.3.1 Windows’ta bağımsız Codex CLI 0.175.0 ile çalışır. Model ve kota sorguları için kendi CLI alt sürecini açar. Bağlantı ekranı kullanılan sürümü gösterir.
 - Doğrudan Claude Code’u desteklenen bir kullanıcı aboneliğiyle Windows’ta uçtan uca doğrula. Claude dağıtım koşullarını ve Claude Agent model listesi için resmi arayüzü doğrula.
 - Codex App Server ve Antigravity ACP üzerinden oturum sürdürmeyi, iptali, sağlayıcı olay akışını ve izin isteklerini bağla.
-- Görev geçmişini yerel olarak sakla ve yeniden başlatma sonrasında durumu ve var olan sohbetleri yükle.
+- AI Studio masaüstü arayüzünde sohbetler, görev geçmişi ve proje listesi SQLite üzerinden yeniden yüklenir. Uzun geçmişler için sayfalama ve arama performansı sonraki aşamadadır.
 
 ## Sonraki teslim · Proje ve Git worktree
 

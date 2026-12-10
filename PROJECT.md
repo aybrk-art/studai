@@ -26,8 +26,8 @@ Kaynaklar 10 Aralık 2026 tarihinde incelendi. [Codex kimlik doğrulama](https:/
 
 ## Mimari
 
-- Masaüstü arayüzü bir sohbeti ve düzenlenebilir ajan listesini yönetir. Arka plan olayları kuyruk üzerinden Tk ana iş parçacığına gelir.
+- Qt WebEngine yerel HTML, CSS, ikon ve yazı tiplerini yükler. QWebChannel köprüsü Python sağlayıcılarını arayüze bağlar. Arka plan görevleri Qt sinyalleriyle arayüzü günceller.
 - Orkestrasyon katmanı görevleri ajan kimliğiyle eşler ve sınırlı sayıda eşzamanlı çağrı açar. Claude Code ve Codex yönetici seçildiğinde yapılandırılmış plan kullanılır. Antigravity yönetici seçildiğinde yerel Antigravity ajanı bir MCP araç çağrısıyla görevleri delege eder ve sonuçları kendi oturumunda alır. [Antigravity CLI MCP](https://antigravity.google/docs/mcp/) · [Antigravity kullanım koşulları SSS](https://antigravity.google/docs/faq/)
 - Sağlayıcı katmanı resmi CLI’ları yerel alt süreç olarak çağırır. Windows’ta Codex için bağımsız ikili kullanılır. Model ve kota sorguları CLI tarafından başlatılan yeni bir stdio App Server oturumundan gelir. Giriş ve anahtar yönetimi sağlayıcıya aittir. Uygulama sağlayıcılar arasında otomatik olarak geçiş yapmaz ve OAuth verisi toplamaz.
 - Gelecekte proje katmanı Git kökünü ve başlangıç commit’ini sabitleyecek, yazabilen görevleri worktree’lere yerleştirecek ve birleştirme öncesi diff ile çakışma adaylarını gösterecek. İzin kararları uygulama kodu ve sağlayıcı politikasıyla uygulanacak.
-- Mevcut sürümde görev durumları ve tamamlanan mesajlar sohbet süresince bellektedir. Kalıcı oturum, üçüncü taraf günlükleri ve onay kayıtları sonraki sürümlerin kapsamındadır.
+- SQLite sohbetleri, seçilen proje yollarını, mesajlarla gönderilen dosya metinlerini ve görev olaylarını yerel kullanıcı profilinde saklar. Sağlayıcıların kendi oturum bilgilerini resmi CLI’ları yönetir.

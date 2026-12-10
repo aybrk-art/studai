@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' qrc:; script-src 'self' qrc:; style-src 'self' 'unsafe-inline'; connect-src 'none'; object-src 'none'"
+    />
+    <title>AI Studio</title>
+    <link rel="stylesheet" href="workspace.css" />
+  </head>
+  <body>
+    <header>
+      <strong><i>deployed_code</i> AI Studio</strong><em>/</em
+      ><button id="topProject"></button
+      ><button id="search">
+        <i>search</i> Çalışma alanında ara <kbd>Ctrl K</kbd>
+      </button>
+      <div class="right">
+        <button id="leftToggle" title="Gezinme paneli">
+          <i>dock_to_left</i></button
+        ><button id="rightToggle" title="Ajan paneli">
+          <i>dock_to_right</i></button
+        ><button id="theme" title="Temayı değiştir"><i>contrast</i></button
+        ><em>|</em><button data-win="min" title="Küçült"><i>minimize</i></button
+        ><button data-win="max" title="Büyüt veya geri yükle">
+          <i>crop_square</i></button
+        ><button data-win="close" title="Kapat"><i>close</i></button>
+      </div>
+    </header>
+    <div id="layout">
+      <aside id="left">
+        <button id="newChat" class="box">
+          <i>add</i> Yeni sohbet <kbd>Ctrl N</kbd>
+        </button>
+        <nav></nav>
+        <section>
+          <h4>
+            Çalışma alanları<button id="addProject" title="Proje klasörü ekle">
+              <i>add</i>
+            </button>
+          </h4>
+          <div id="projects"></div>
+        </section>
+        <section class="history">
+          <h4>Sohbet geçmişi</h4>
+          <div id="chats"></div>
+        </section>
+        <button id="settings">
+          <i>settings</i> Görünüm <small>AI Studio</small>
+        </button>
+      </aside>
+      <div class="grip" data-side="left"></div>
+      <main>
+        <div class="context">
+          <button id="manager" class="chip"></button
+          ><button id="projectChip" class="chip"></button
+          ><small id="runState"></small>
+        </div>
+        <div id="feed"></div>
+        <div id="composer">
+          <div id="files"></div>
+          <textarea
+            id="prompt"
+            aria-label="Mesaj"
+            placeholder="Yöneticiye mesaj yaz…"
+            rows="2"
+          ></textarea>
+          <div class="tools">
+            <button id="attach"><i>attach_file</i> Dosya ekle</button
+            ><button id="team"><i>alternate_email</i> Ajanlar</button
+            ><button id="send" title="Gönder · Ctrl+Enter">
+              <i>arrow_upward</i>
+            </button>
+          </div>
+        </div>
+      </main>
+      <div class="grip" data-side="right"></div>
+      <aside id="right">
+        <div class="activityTitle">
+          <i>activity_zone</i><b>Canlı ajan aktivitesi</b>
+        </div>
+        <div id="activity"></div>
+      </aside>
+    </div>
+    <footer>
+      <span id="foot"></span
+      ><span
+        >UTF-8 · <span id="system"></span>
+        <button id="size" title="Pencereyi boyutlandır">
+          <i>drag_handle</i>
+        </button></span
+      >
+    </footer>
+    <dialog>
+      <div class="dialoghead">
+        <h2></h2>
+        <button id="dismiss" title="Kapat"><i>close</i></button>
+      </div>
+      <div id="dialogBody"></div>
+    </dialog>
+    <div id="notice" role="status"></div>
+    <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
+    <script src="workspace.js"></script>
+  </body>
+</html>
