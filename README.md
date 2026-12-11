@@ -14,12 +14,17 @@
   <img src="https://img.shields.io/badge/Providers-Codex%20%7C%20Antigravity%20%7C%20Claude%20Code-7DD3FC?style=flat-square" alt="Supported Providers" />
   <img src="https://img.shields.io/badge/Languages-English%20%7C%20T%C3%BCrk%C3%A7e-34D399?style=flat-square" alt="English and Turkish" />
   <img src="https://img.shields.io/badge/License-MIT-FCD34D?style=flat-square" alt="MIT License" />
-  <img src="https://img.shields.io/badge/Version-v0.4.0-A78BFA?style=flat-square" alt="Version v0.4.0" />
+  <img src="https://img.shields.io/badge/Version-v0.5.0-A78BFA?style=flat-square" alt="Version v0.5.0" />
 </p>
 
 ---
 
-**Studai** is a lightweight, local-first **multi-agent AI desktop workspace** built with **Rust** and **Tauri v2 (Edge WebView2)**. Instead of paying separate API bills or jumping between terminal windows, you chat with one **Main Orchestrator** that automatically delegates specialized subtasks—in parallel—to custom AI agents powered by your official local CLIs (**OpenAI Codex CLI**, **Google Antigravity**, and **Claude Code**).
+**Studai** is a free, open-source, local-first **multi-agent AI desktop workspace** built with **Rust** and **Tauri v2 (Edge WebView2)**. Instead of jumping between separate terminal windows, you chat with one **Main Orchestrator** that automatically delegates specialized subtasks—in parallel—to custom AI agents powered by your official local CLIs (**OpenAI Codex CLI**, **Google Antigravity**, and **Claude Code**).
+
+> **Important Notice — Bring Your Own Official Subscriptions & CLIs**
+> - **Studai is 100% free and open-source (MIT).** We do **not** sell AI access, API credits, proxies, or bundled plans.
+> - **Studai is strictly a local orchestration layer** that lets you coordinate separate AI models together inside one workspace.
+> - **You still need your own active subscription/account and the official CLI installed** for each provider you want to use (at least one of OpenAI Codex, Google Antigravity, or Claude Code).
 
 <p align="center">
   <img src="screenshots/workspace-dark.png?v=0.4.0-en" alt="Studai Dark Mode Workspace" width="100%" />
@@ -27,19 +32,22 @@
 
 ---
 
-## Key Capabilities (Available Now in v0.4.0)
+## Key Capabilities (Available Now in v0.5.0)
 
 - **Automatic Multi-Agent Orchestration**: Create unlimited specialist agents (e.g., *UI / UX*, *Backend*, *3D Modeling / Blender*, *Roblox / Luau*, *Animation*, *Code Reviewer*). Chat naturally with the Main Orchestrator—it decides which specialists are needed, dispatches tasks in parallel (up to 4 concurrent workers), and merges results cleanly.
+- **Expertise-Based Smart Routing & Custom Role Instructions** *(v0.5.0)*: Assign comma-separated expertise tags (e.g., `blender, 3d, mesh`, `roblox, luau, studio`, `react, css`) and custom short instructions to each specialist so the Main Orchestrator delegates tasks with higher accuracy without manual `@` mentions.
+- **Dynamic Reasoning Effort (`Auto / Low / Medium / High`) & Quota Optimization** *(v0.5.0)*: Set reasoning effort per agent or override it per message directly from the composer bar—mapped to official CLI flags (`Codex -c model_reasoning_effort`, `Antigravity --effort`, `Claude Code --effort`). Deterministic long-thread context compaction shrinks older messages and oversized code blocks to stretch your existing subscriptions with zero extra API calls.
+- **Persistent Per-Project Memory** *(v0.5.0)*: Save workspace-specific rules, conventions, and tech-stack notes per project folder (**Workspaces → Memory**) so every new conversation automatically shares project context with the orchestrator and all specialists.
+- **English-First Internal Orchestration** *(v0.5.0)*: Agents exchange concise English instructions internally for higher tool/code accuracy and lower token usage, while the final reply always matches the user's language.
 - **Zero Extra API Costs & Local Subscription First**: Studai never stores API keys or credentials and strips paid API environment variables (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, etc.) so your official CLI subscriptions (`codex login`, `agy`, `claude auth login`) are respected with zero silent fallback to paid endpoints.
 - **Granular Per-Agent Permissions (`Write`, `MCP`, `Network`)**:
   - **Workspace File Write & Local Tools (`can_write`)**: Grant individual agents sandboxed permission to create/edit files and run local CLI tools (Blender, Rojo, Python, tests) strictly inside your selected project directory.
   - **MCP Server Access (`allow_mcp`)**: Enable user-configured MCP servers per agent—ideal for **Roblox Studio MCP**, **Blender MCP**, **Figma MCP**, and custom developer toolchains.
   - **Internet / Network Access (`allow_network`)**: Toggle web search and package access (`npm`, `wally`, `pip`) per agent.
-- **Live Model Catalog & Unified Combobox**: Automatically discovers available models from Codex App Server (`model/list`) and Antigravity (`agy models`), supports Claude aliases (`opus`, `sonnet`, `haiku`), and allows custom model IDs.
-- **Provider Quota & Session Inspector**: View live CLI versions, ChatGPT / Antigravity plan usage windows, and Claude Code authentication status directly inside the app.
+- **Live Provider Status, Model Catalog & Session Inspector**: Automatically checks connected provider sessions on startup, displays 3-state task-eligibility indicators in the agents panel, discovers live models from Codex App Server (`model/list`) and Antigravity (`agy models`) plus Claude aliases (`opus`, `sonnet`, `haiku`), and shows live CLI versions and plan quota windows.
 - **Native Antigravity MCP Delegation**: When Google Antigravity is selected as the Main Orchestrator, Studai spins up an ephemeral, single-use localhost MCP tool (`delegate_tasks`) scoped strictly to that turn.
-- **Persistent Local Workspaces & Git Diff Review**: Conversations, attached UTF-8 source files, task traces, and project folders are stored locally in SQLite (`%LOCALAPPDATA%\AI Studio\workspace.sqlite3`) with built-in Git status/diff inspection.
-- **Bilingual UI (Turkish & English) + Dark / Light Themes**: Instant 1-click `TR` / `EN` language switch and obsidian dark / soft light desktop themes with full Turkish variable typography (`Geist`, `Geist Mono`, `Inter`).
+- **Persistent Local Workspaces & Git Diff Review**: Conversations, project memory, attached UTF-8 source files, task traces, and project folders are stored locally in SQLite (`%LOCALAPPDATA%\AI Studio\workspace.sqlite3`) with built-in Git status/diff inspection.
+- **Bilingual UI (English Default / Turkish) + Dark / Light Themes**: Instant 1-click `EN` / `TR` language switch and obsidian dark / soft light desktop themes with full variable typography (`Geist`, `Geist Mono`, `Inter`).
 
 <p align="center">
   <img src="screenshots/workspace-light.png?v=0.4.0-en" alt="Studai Light Mode Workspace" width="100%" />
@@ -49,16 +57,24 @@
 
 ## Quick Start (Windows 10 / 11)
 
+### Prerequisites — Official Provider CLIs & Active Subscriptions
+Studai does **not** include or resell any AI models. Before running tasks, you need an active subscription/account and the official CLI installed for **at least one** of the supported providers:
+
+| Provider | Install Official CLI (Windows) | Sign In Command |
+| --- | --- | --- |
+| **OpenAI Codex** | `npm install -g @openai/codex` *(requires Node.js)* or official Windows CLI | `codex login` *(ChatGPT Plus/Pro/Team subscription)* |
+| **Claude Code** | `irm https://claude.ai/install.ps1 \| iex` | `claude auth login` *(Claude Pro/Max subscription)* |
+| **Google Antigravity** | Install the official Antigravity CLI (`agy`) | `agy` *(Google Antigravity account)* |
+
+You can connect 1, 2, or all 3 providers—Studai only activates agents whose provider CLI is installed and signed in.
+
 ### Option 1 — Download Standalone Executable (Recommended)
-No Python, Rust, or Node.js installation is required to run the release binary.
+No Python, Rust, or build tools are required to launch the release binary.
 
 1. Download **`Studai.exe`** from the latest [GitHub Release](../../releases/latest).
 2. Ensure **Microsoft Edge WebView2 Runtime** is present (pre-installed on Windows 11 and modern Windows 10).
-3. Install and sign in to at least one official provider CLI in your terminal:
-   - **OpenAI Codex**: `codex login`
-   - **Google Antigravity**: `agy`
-   - **Claude Code**: `claude auth login`
-4. Run **`Studai.exe`**, select a project folder, configure your specialist agents, and start chatting.
+3. Make sure at least one official provider CLI above is installed and signed in.
+4. Run **`Studai.exe`**, open **Model Providers** to verify your connected sessions, select a project folder, configure your specialist agents, and start chatting.
 
 > **Windows SmartScreen Note**: Because `Studai.exe` is an unsigned open-source binary, Windows may display *"Windows protected your PC"* on first launch. Click **More info → Run anyway** (or build directly from source below).
 
@@ -116,7 +132,7 @@ cargo build --release --manifest-path src-tauri/Cargo.toml
 ├── assets/                 # Local variable fonts (Geist, Geist Mono, Inter, Material Symbols)
 ├── BASLAT.bat              # Windows quick launcher
 ├── PROJECT.md              # Product scope & provider compliance notes
-└── ROADMAP.md              # Upcoming milestones (Git worktrees, reasoning selector, quota routing)
+└── ROADMAP.md              # Upcoming milestones (Git worktrees, quota routing, drag-and-drop)
 ```
 
 ---
