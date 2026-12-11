@@ -1377,6 +1377,9 @@ footer {
 .footDot.busy {
   background: var(--blue);
 }
+.footDot.off {
+  background: var(--outline);
+}
 footer button {
   padding: 0 2px;
   cursor: nwse-resize;

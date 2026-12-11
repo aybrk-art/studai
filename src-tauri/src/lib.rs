@@ -6,7 +6,7 @@ pub mod engine;
 pub mod model_catalog;
 pub mod settings;
 
-use account_status::{cli_version, status_text};
+use account_status::{cli_version, require_plan, status_text};
 use chrono::Local;
 use engine::{
     arguments, executable, home_dir, invoke, orchestrate_in_workspace, provider_env,
@@ -34,6 +34,7 @@ struct BridgeInner {
     database: PathBuf,
     busy: Option<String>,
     agents: BTreeMap<String, Agent>,
+    provider_ready: BTreeMap<String, bool>,
     attachments: Vec<(String, String)>,
     chat: String,
     close_after_run: bool,
@@ -53,6 +54,7 @@ impl BridgeInner {
             database,
             busy: None,
             agents,
+            provider_ready: BTreeMap::new(),
             attachments: Vec::new(),
             chat: String::new(),
             close_after_run: false,
@@ -173,6 +175,7 @@ impl BridgeInner {
             "projects": projects,
             "agents": self.agents,
             "providers": PROVIDER_NAMES,
+            "provider_ready": self.provider_ready,
             "busy": self.busy,
             "files": files,
             "system": format!("{os_name} {arch_name}"),
@@ -182,6 +185,21 @@ impl BridgeInner {
 
 fn emit_changed(app: &AppHandle, message: &str) {
     let _ = app.emit("studio-changed", message);
+}
+
+fn spawn_provider_probe(app: AppHandle, state: Arc<AppState>) {
+    for &provider in &PROVIDER_NAMES {
+        let app_clone = app.clone();
+        let state_clone = Arc::clone(&state);
+        thread::spawn(move || {
+            let connected = require_plan(provider, false).is_ok();
+            {
+                let mut guard = state_clone.inner.lock().unwrap();
+                guard.provider_ready.insert(provider.to_string(), connected);
+            }
+            emit_changed(&app_clone, "state");
+        });
+    }
 }
 
 fn handle_action(
@@ -529,6 +547,7 @@ fn handle_action(
             };
 
             let app_clone = app.clone();
+            let state_clone = Arc::clone(state);
             let action_owned = action.to_string();
             thread::spawn(move || {
                 let result: Result<Value, String> = match action_owned.as_str() {
@@ -577,7 +596,7 @@ fn handle_action(
                             "git",
                             &[
                                 "-C".into(),
-                                provider,
+                                provider.clone(),
                                 "diff".into(),
                                 "--no-ext-diff".into(),
                                 "HEAD".into(),
@@ -596,6 +615,15 @@ fn handle_action(
                         }))
                     })(),
                 };
+
+                if action_owned == "quota" && PROVIDER_NAMES.contains(&provider.as_str()) {
+                    let connected = result.is_ok();
+                    {
+                        let mut guard = state_clone.inner.lock().unwrap();
+                        guard.provider_ready.insert(provider.clone(), connected);
+                    }
+                    emit_changed(&app_clone, "state");
+                }
 
                 let message = match result {
                     Ok(value) => json!({"token": token, "value": value}),
@@ -701,14 +729,16 @@ pub fn run() {
         inner: Mutex::new(bridge),
     });
 
+    let probe_state = Arc::clone(&app_state);
     tauri::Builder::default()
         .manage(Arc::clone(&app_state))
         .invoke_handler(tauri::generate_handler![studio_request])
-        .setup(|app| {
+        .setup(move |app| {
             if let Some(win) = app.get_webview_window("main") {
                 let _ = win.show();
                 let _ = win.set_focus();
             }
+            spawn_provider_probe(app.handle().clone(), Arc::clone(&probe_state));
             Ok(())
         })
         .on_window_event(move |window, event| {

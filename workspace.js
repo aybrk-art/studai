@@ -86,6 +86,7 @@ const I18N = {
     failed: "Hata",
     coordinating: "Koordine ediyor",
     ready: "Hazır",
+    offline: "Bağlı değil",
     disabled: "Kapalı",
     cliDefault: "CLI varsayılanı",
     cliDefaultAuto: "CLI varsayılanı (otomatik)",
@@ -192,6 +193,7 @@ const I18N = {
     failed: "Failed",
     coordinating: "Coordinating",
     ready: "Idle",
+    offline: "Offline",
     disabled: "Disabled",
     cliDefault: "CLI default",
     cliDefaultAuto: "CLI default (automatic)",
@@ -522,7 +524,13 @@ async function render() {
     logs = S.events.filter((x) => x[0] === "log"),
     agentEntries = Object.entries(S.agents),
     workers = agentEntries.filter(([id]) => id !== "main"),
-    enabledCount = agentEntries.filter(([, a]) => a.enabled).length;
+    providerReady = S.provider_ready || {},
+    isConnected = (provider) => providerReady[provider] === true,
+    isOffline = (provider) => providerReady[provider] === false,
+    connectedProvidersCount = Object.values(providerReady).filter(Boolean).length,
+    enabledCount = agentEntries.filter(
+      ([, a]) => a.enabled && isConnected(a.provider),
+    ).length;
 
   $("#topProject").innerHTML =
     ico("folder_open") + '<span class="ellipsis">' + esc(basename(p)) + "</span>";
@@ -552,7 +560,10 @@ async function render() {
       else if (k === "agents")
         badge = '<span class="navBadge">' + agentEntries.length + "</span>";
       else if (k === "providers")
-        badge = '<span class="navDot green"></span>';
+        badge =
+          '<span class="navDot' +
+          (connectedProvidersCount > 0 ? " green" : "") +
+          '"></span>';
       return button(k, v, i, "", k === "chat" ? "active" : "", badge);
     })
     .join("");
@@ -756,7 +767,8 @@ async function render() {
       "running",
   ).length;
   const idleWorkers =
-    workers.filter(([, a]) => a.enabled).length - runningWorkers;
+    workers.filter(([, a]) => a.enabled && isConnected(a.provider)).length -
+    runningWorkers;
   $("#activityMeta").textContent = t("activeIdle", {
     active: active ? runningWorkers + 1 : runningWorkers,
     idle: Math.max(0, idleWorkers),
@@ -765,17 +777,24 @@ async function render() {
   function card(id, a) {
     const task = tasks.filter((x) => x[1].agent_id === id).at(-1)?.[1];
     const isMain = id === "main";
+    const offline = isOffline(a.provider);
     let label = isMain
       ? active
         ? t("coordinating")
-        : t("ready")
+        : offline
+          ? t("offline")
+          : t("ready")
       : task
         ? taskText[task.status]
-        : a.enabled
-          ? t("ready")
-          : t("disabled");
+        : !a.enabled
+          ? t("disabled")
+          : offline
+            ? t("offline")
+            : t("ready");
     let tagCls = isMain
-      ? "coord"
+      ? offline && !active
+        ? ""
+        : "coord"
       : task?.status === "running"
         ? "run"
         : task?.status === "completed"
@@ -788,11 +807,14 @@ async function render() {
       (isMain ? " mainCard" : "") +
       ((isMain && active) || task?.status === "running" ? " running" : "") +
       (task?.status === "failed" ? " failed" : "");
-    let dotColor = isMain
-      ? "var(--violet)"
-      : a.enabled
-        ? "var(--electric)"
-        : "var(--outline)";
+    let dotColor =
+      offline && !active
+        ? "var(--outline)"
+        : isMain
+          ? "var(--violet)"
+          : a.enabled
+            ? "var(--electric)"
+            : "var(--outline)";
     let bar = "";
     if (
       !isMain &&
@@ -844,9 +866,11 @@ async function render() {
   function idleRow(id, a, task) {
     const st = task
       ? taskText[task.status]
-      : a.enabled
-        ? t("ready")
-        : t("disabled");
+      : !a.enabled
+        ? t("disabled")
+        : isOffline(a.provider)
+          ? t("offline")
+          : t("ready");
     return (
       '<button type="button" class="idleRow" data-c="edit" data-v="' +
       esc(id) +
@@ -895,7 +919,7 @@ async function render() {
 
   $("#foot").innerHTML =
     '<span class="footLeft"><span class="footDot' +
-    (S.busy ? " busy" : "") +
+    (S.busy ? " busy" : enabledCount === 0 ? " off" : "") +
     '"></span><span>' +
     esc(S.busy ? t("taskRunning") : t("enabledAgents", { n: enabledCount })) +
     "</span><span>·</span><span>" +
