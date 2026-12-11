@@ -9,9 +9,9 @@ pub mod settings;
 use account_status::{cli_version, require_plan, status_text};
 use chrono::Local;
 use engine::{
-    arguments, executable, home_dir, invoke, normalize_effort, orchestrate_with_options,
-    provider_env, run_command_timeout, Agent, HistoryMessage, TaskEvent, CREATE_NEW_CONSOLE,
-    PROVIDER_NAMES,
+    arguments, executable, head_chars, home_dir, invoke, normalize_effort,
+    orchestrate_with_options, provider_env, run_command_timeout, Agent, HistoryMessage, TaskEvent,
+    CREATE_NEW_CONSOLE, PROVIDER_NAMES,
 };
 use model_catalog::{list_models, CLAUDE_ALIASES};
 use rusqlite::{params, Connection};
@@ -65,6 +65,7 @@ impl BridgeInner {
             let db = bridge.open_db()?;
             db.execute_batch(
                 "CREATE TABLE IF NOT EXISTS project(path TEXT PRIMARY KEY);
+                 CREATE TABLE IF NOT EXISTS project_memory(path TEXT PRIMARY KEY, content TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL DEFAULT '');
                  CREATE TABLE IF NOT EXISTS chat(id TEXT PRIMARY KEY, title TEXT, project TEXT, created TEXT);
                  CREATE TABLE IF NOT EXISTS event(id INTEGER PRIMARY KEY, chat TEXT, kind TEXT, body TEXT, stamp TEXT);",
             )
@@ -156,6 +157,21 @@ impl BridgeInner {
             .filter_map(Result::ok)
             .collect();
 
+        let project_set: HashSet<&str> = projects.iter().map(String::as_str).collect();
+        let mut mstmt = db
+            .prepare("SELECT path, content FROM project_memory")
+            .map_err(|e| e.to_string())?;
+        let mut project_memories: BTreeMap<String, String> = BTreeMap::new();
+        for pair in mstmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+        {
+            if project_set.contains(pair.0.as_str()) && !pair.1.trim().is_empty() {
+                project_memories.insert(pair.0, pair.1);
+            }
+        }
+
         let files: Vec<String> = self.attachments.iter().map(|(n, _)| n.clone()).collect();
         let os_name = match env::consts::OS {
             "windows" => "Windows",
@@ -174,6 +190,7 @@ impl BridgeInner {
             "chats": chats,
             "events": events,
             "projects": projects,
+            "project_memories": project_memories,
             "agents": self.agents,
             "providers": PROVIDER_NAMES,
             "provider_ready": self.provider_ready,
@@ -225,7 +242,7 @@ fn handle_action(
                 )
             };
             let effort_override = normalize_effort(effort_raw)?;
-            let (chat, question, project_dir, agents_snap, history) = {
+            let (chat, question, project_dir, project_memory, agents_snap, history) = {
                 let mut guard = state.inner.lock().unwrap();
                 if guard.busy.is_some() || text.trim().is_empty() {
                     return Err("Mesaj boş veya bir görev çalışıyor.".to_string());
@@ -252,6 +269,15 @@ fn handle_action(
                 let project_dir = if !project.is_empty() && project_in_list {
                     let pb = PathBuf::from(&project);
                     if pb.is_dir() { Some(pb) } else { None }
+                } else {
+                    None
+                };
+                let project_memory: Option<String> = if !project.is_empty() && project_in_list {
+                    snap["project_memories"]
+                        .get(&project)
+                        .and_then(Value::as_str)
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
                 } else {
                     None
                 };
@@ -309,7 +335,7 @@ fn handle_action(
                     "user",
                     &json!({"text": text, "context": question, "files": files}),
                 )?;
-                (chat, question, project_dir, agents_snap, history)
+                (chat, question, project_dir, project_memory, agents_snap, history)
             };
             emit_changed(app, "state");
 
@@ -328,6 +354,7 @@ fn handle_action(
                     &agents_snap,
                     &history,
                     project_dir.as_deref(),
+                    project_memory.as_deref(),
                     effort_override,
                     &|msg| record_and_emit("log", Value::String(msg.to_string())),
                     &|agent, prompt, opts| invoke(agent, prompt, opts),
@@ -444,8 +471,42 @@ fn handle_action(
             let db = guard.open_db()?;
             db.execute("DELETE FROM project WHERE path=?", params![target])
                 .map_err(|e| e.to_string())?;
+            db.execute("DELETE FROM project_memory WHERE path=?", params![target])
+                .map_err(|e| e.to_string())?;
             db.execute("UPDATE chat SET project='' WHERE project=?", params![target])
                 .map_err(|e| e.to_string())?;
+            drop(db);
+            drop(guard);
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "save_memory" => {
+            let project = arg.get("project").and_then(Value::as_str).unwrap_or("").trim();
+            let raw = arg.get("content").and_then(Value::as_str).unwrap_or("");
+            let content = head_chars(raw.trim(), 4000);
+            if project.is_empty() {
+                return Err("Önce bir proje klasörü seç.".to_string());
+            }
+            let guard = state.inner.lock().unwrap();
+            let db = guard.open_db()?;
+            let exists: bool = db
+                .query_row("SELECT 1 FROM project WHERE path=?", params![project], |_| Ok(true))
+                .unwrap_or(false);
+            if !exists {
+                return Err("Proje listesinde kayıtlı klasör bulunamadı.".to_string());
+            }
+            if content.is_empty() {
+                db.execute("DELETE FROM project_memory WHERE path=?", params![project])
+                    .map_err(|e| e.to_string())?;
+            } else {
+                let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
+                db.execute(
+                    "INSERT INTO project_memory(path, content, updated) VALUES(?,?,?) \
+                     ON CONFLICT(path) DO UPDATE SET content=excluded.content, updated=excluded.updated",
+                    params![project, content, now],
+                )
+                .map_err(|e| e.to_string())?;
+            }
             drop(db);
             drop(guard);
             emit_changed(app, "state");

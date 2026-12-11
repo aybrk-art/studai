@@ -1070,6 +1070,14 @@ textarea:focus-visible {
 .toolsLeft button.activeEffort i {
   color: var(--blue);
 }
+.memDot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background: var(--green);
+  flex: none;
+  display: inline-block;
+}
 #send {
   width: 28px;
   height: 28px;

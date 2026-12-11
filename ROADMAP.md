@@ -2,6 +2,16 @@
 
 Milestones are ordered by real-world user impact, safety, and technical dependency.
 
+## Shipped · v0.5.0 (Smart Routing, Reasoning & Project Memory)
+
+- **Expertise-Based Agent Routing**: Per-agent **expertise tags** (e.g., `blender, 3d, mesh`, `roblox, luau, studio`, `react, css`) and custom short role instructions shared with the orchestrator roster and worker prompts.
+- **Dynamic Reasoning Effort & Quota Optimization**: Per-agent and per-turn **Reasoning Effort** controls (`Auto / Low / Medium / High`) mapped to official CLI flags (`Codex -c model_reasoning_effort`, `Antigravity --effort`, `Claude Code --effort`), plus deterministic long-thread context compaction (`compact_history`) to stretch subscription quotas without extra API calls.
+- **Persistent Per-Project Memory**: SQLite-backed per-workspace rules and conventions editor automatically shared with the orchestrator and all specialists across new conversations.
+- **Live Provider Status & Agent Indicators**: Live background provider session checks, accurate connected-agent counters, and 3-state task-eligibility indicators in the right agents panel.
+- **English-First Internal Orchestration**: Concise English inter-agent delegation for higher tool/code accuracy and lower token usage, while always replying to the user in their own language.
+
+---
+
 ## Shipped · v0.4.0 (Native Rust + Tauri v2)
 
 - Native **Rust + Tauri v2 (Edge WebView2)** standalone Windows executable (`Studai.exe`, ~18 MB) with embedded local UI, SQLite storage, and variable fonts (`Geist`, `Geist Mono`, `Inter`).
@@ -12,19 +22,7 @@ Milestones are ordered by real-world user impact, safety, and technical dependen
 
 ---
 
-## Next · v0.5.0 (Smart Routing, Reasoning & Project Memory)
-
-1. **Expertise-Based Agent Routing**:
-   - Add per-agent **expertise tags** (e.g., `blender, 3d, mesh`, `roblox, luau, studio`, `react, css`) and custom short system instructions so the Main Orchestrator routes tasks with higher accuracy without manual mentions.
-2. **Dynamic Reasoning Effort & Cost/Quota Optimization**:
-   - Add per-agent and per-turn **Reasoning Effort** controls (`Low / Medium / High`) mapped to official CLI flags (`Codex -c model_reasoning_effort`, Antigravity effort variants, Claude Code effort flags).
-   - Add long-thread context compaction/trimming to stretch subscription quotas and keep API spend at zero.
-3. **Persistent Per-Project Memory**:
-   - Store concise project rules, conventions, and architectural decisions per workspace so newly created chats automatically share project context across all specialists.
-
----
-
-## Planned · v0.6.0 (Isolated Worktrees, Quota Failover & Ergonomics)
+## Next · v0.6.0 (Isolated Worktrees, Quota Failover & Ergonomics)
 
 4. **Git Worktree Isolation & 1-Click Diff Approve / Rollback**:
    - Pin the Git root and base commit, run each write-capable task in an isolated Git worktree/branch, detect overlapping file edits, and let users inspect, approve, or roll back changes per file with one click.

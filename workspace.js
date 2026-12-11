@@ -142,6 +142,14 @@ const I18N = {
     refresh: "Yenile",
     remove: "Kaldır",
     noProjects: "Henüz eklenmiş bir proje klasörü yok.",
+    projectMemory: "Proje hafızası",
+    memoryBtn: "Hafıza",
+    memoryActive: "Hafıza ✓",
+    memoryHint:
+      "Bu kurallar ve mimari notlar, bu projede açılan her yeni sohbette ana yönetici ve tüm uzmanlarla otomatik paylaşılır.",
+    memoryPlaceholder:
+      "Örn. Roblox projesinde Rojo + Luau kullanıyoruz; dist/ klasörüne dokunma; Blender 4.x Python API kullan…",
+    clearMemory: "Temizle",
     newAgent: "Yeni ajan",
     toggleThemeBtn: "Açık / koyu tema değiştir",
     langLabel: "Arayüz dili",
@@ -260,6 +268,14 @@ const I18N = {
     refresh: "Refresh",
     remove: "Remove",
     noProjects: "No project folders added yet.",
+    projectMemory: "Project memory",
+    memoryBtn: "Memory",
+    memoryActive: "Memory ✓",
+    memoryHint:
+      "These rules and architectural notes are automatically shared with the orchestrator and all specialists in every new chat for this project.",
+    memoryPlaceholder:
+      "e.g. Use Rojo + Luau for Roblox; never touch dist/; use Blender 4.x Python API…",
+    clearMemory: "Clear",
     newAgent: "New agent",
     toggleThemeBtn: "Toggle light / dark theme",
     langLabel: "Interface language",
@@ -591,11 +607,13 @@ async function render() {
     esc(main.model || main.provider) +
     "</span>" +
     ico("expand_more");
+  const hasMem = Boolean(p && S.project_memories && S.project_memories[p]);
   $("#projectChip").innerHTML =
     ico("database") +
     '<span class="ellipsis">' +
     esc(p ? "@" + basename(p) : t("selectProject")) +
-    "</span>";
+    "</span>" +
+    (hasMem ? '<span class="memDot" title="' + esc(t("projectMemory")) + '"></span>' : "");
 
   const runNode = $("#runState");
   runNode.textContent = active
@@ -1410,13 +1428,24 @@ async function act(cmd, val = "") {
         t("workspaces"),
         '<div class="dialogList">' +
           (S.projects
-            .map(
-              (p) =>
+            .map((p) => {
+              const hasM = Boolean(
+                S.project_memories && S.project_memories[p],
+              );
+              return (
                 '<div class="row">' +
                 button("project", p, "folder", p, "listbtn") +
+                button(
+                  "memory",
+                  hasM ? t("memoryActive") : t("memoryBtn"),
+                  "bookmark",
+                  p,
+                  hasM ? "primary" : "secondaryBtn",
+                ) +
                 button("unlist", t("remove"), "delete", p, "danger") +
-                "</div>",
-            )
+                "</div>"
+              );
+            })
             .join("") ||
             '<div class="catalogEmpty">' + esc(t("noProjects")) + "</div>") +
           "</div>" +
@@ -1425,6 +1454,42 @@ async function act(cmd, val = "") {
           "</div>",
       );
       break;
+    case "memory":
+      {
+        const target = val || project();
+        if (!target) return act("projects");
+        const existing = (S.project_memories && S.project_memories[target]) || "";
+        modal(
+          t("projectMemory") + " · " + basename(target),
+          '<div class="checkHint" style="margin:0 0 10px 0">' +
+            esc(t("memoryHint")) +
+            "</div>" +
+            '<div class="field"><textarea id="projectMemory" rows="8" placeholder="' +
+            esc(t("memoryPlaceholder")) +
+            '"></textarea></div>' +
+            '<div class="actions">' +
+            button("saveMemory", t("save"), "check", target, "primary") +
+            (existing
+              ? button("clearMemory", t("clearMemory"), "delete", target, "danger")
+              : "") +
+            button("projects", t("workspaces"), "arrow_back", "", "secondaryBtn") +
+            "</div>",
+        );
+        $("#projectMemory").value = existing;
+        $("#projectMemory").focus();
+      }
+      break;
+    case "saveMemory":
+      await rpc("save_memory", {
+        project: val,
+        content: $("#projectMemory")?.value ?? "",
+      });
+      await render();
+      return act("projects");
+    case "clearMemory":
+      await rpc("save_memory", { project: val, content: "" });
+      await render();
+      return act("projects");
     case "agents":
       modal(
         t("navAgents"),
