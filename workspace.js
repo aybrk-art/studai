@@ -98,6 +98,11 @@ const I18N = {
     addAgent: "Ajan ekle",
     roleLabel: "Rol",
     rolePlaceholder: "Örn. Kod inceleme, Modelleme, Roblox, Animasyon…",
+    expertiseLabel: "Uzmanlık etiketleri",
+    expertisePlaceholder: "Örn. blender, 3d, roblox, luau, react, css",
+    instructionsLabel: "Özel rol talimatı (isteğe bağlı)",
+    instructionsPlaceholder:
+      "Örn. Headless Blender Python kullan, kaydedilen .blend dosyasını doğrula…",
     providerLabel: "Sağlayıcı",
     modelLabel: "Model",
     catalog: "Katalog",
@@ -205,6 +210,11 @@ const I18N = {
     addAgent: "Add agent",
     roleLabel: "Role",
     rolePlaceholder: "e.g. Code Reviewer, 3D Modeling, Roblox, Animation…",
+    expertiseLabel: "Expertise tags",
+    expertisePlaceholder: "e.g. blender, 3d, roblox, luau, react, css",
+    instructionsLabel: "Custom role instructions (optional)",
+    instructionsPlaceholder:
+      "e.g. Use headless Blender Python scripts and verify saved .blend files…",
     providerLabel: "Provider",
     modelLabel: "Model",
     catalog: "Catalog",
@@ -863,6 +873,21 @@ async function render() {
     else idleWorkersList.push([id, a, task]);
   }
 
+  function tagChips(a) {
+    if (!a.expertise || !a.expertise.trim()) return "";
+    const parts = a.expertise
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 4);
+    if (!parts.length) return "";
+    return (
+      '<span class="tagRow">' +
+      parts.map((p) => '<span class="expChip">' + esc(p) + "</span>").join("") +
+      "</span>"
+    );
+  }
+
   function idleRow(id, a, task) {
     const connected = isConnected(a.provider);
     const offline = isOffline(a.provider);
@@ -901,7 +926,9 @@ async function render() {
       esc(a.role) +
       '</span></span><span class="cardMeta ellipsis">' +
       esc(a.provider + " · " + (a.model || t("cliDefault")) + permTags(a)) +
-      '</span></span><span class="' +
+      "</span>" +
+      tagChips(a) +
+      '</span><span class="' +
       statusCls +
       '">' +
       esc(st) +
@@ -1121,7 +1148,17 @@ async function edit(id) {
       "</button></div>" +
       '<div id="catalogMenu" class="catalogMenu hidden" role="listbox"></div></div></div>' +
       (id !== "main"
-        ? '<div class="permGroup">' +
+        ? '<div class="field"><label for="expertise">' +
+          esc(t("expertiseLabel")) +
+          '</label><input id="expertise" placeholder="' +
+          esc(t("expertisePlaceholder")) +
+          '"></div>' +
+          '<div class="field"><label for="instructions">' +
+          esc(t("instructionsLabel")) +
+          '</label><textarea id="instructions" rows="2" placeholder="' +
+          esc(t("instructionsPlaceholder")) +
+          '"></textarea></div>' +
+          '<div class="permGroup">' +
           '<label class="checkRow"><input id="enabled" type="checkbox"> ' +
           esc(t("canReceiveTasks")) +
           "</label>" +
@@ -1160,6 +1197,8 @@ async function edit(id) {
   roleInput.value = a.role;
   providerSelect.value = a.provider;
   modelInput.value = a.model;
+  if ($("#expertise")) $("#expertise").value = a.expertise || "";
+  if ($("#instructions")) $("#instructions").value = a.instructions || "";
   if ($("#enabled")) $("#enabled").checked = a.enabled;
   if ($("#canWrite")) $("#canWrite").checked = Boolean(a.can_write);
   if ($("#allowMcp")) $("#allowMcp").checked = Boolean(a.allow_mcp);
@@ -1368,6 +1407,8 @@ async function act(cmd, val = "") {
         can_write: $("#canWrite")?.checked ?? false,
         allow_mcp: $("#allowMcp")?.checked ?? false,
         allow_network: $("#allowNetwork")?.checked ?? false,
+        expertise: $("#expertise")?.value ?? "",
+        instructions: $("#instructions")?.value ?? "",
       });
       closeModal();
       break;

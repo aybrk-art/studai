@@ -517,11 +517,22 @@ fn handle_action(
                 let can_write = key != "main" && arg.get("can_write").and_then(Value::as_bool).unwrap_or(false);
                 let allow_mcp = key != "main" && arg.get("allow_mcp").and_then(Value::as_bool).unwrap_or(false);
                 let allow_network = key != "main" && arg.get("allow_network").and_then(Value::as_bool).unwrap_or(false);
+                let expertise = if key != "main" {
+                    arg.get("expertise").and_then(Value::as_str).unwrap_or("")
+                } else {
+                    ""
+                };
+                let instructions = if key != "main" {
+                    arg.get("instructions").and_then(Value::as_str).unwrap_or("")
+                } else {
+                    ""
+                };
                 if role.is_empty() {
                     return Err("Rol adı gir.".to_string());
                 }
                 let agent = Agent::new(provider, model, role, enabled)
-                    .with_permissions(can_write, allow_mcp, allow_network);
+                    .with_permissions(can_write, allow_mcp, allow_network)
+                    .with_profile(expertise, instructions);
                 arguments(&agent)?;
                 updated.insert(key, agent);
             }

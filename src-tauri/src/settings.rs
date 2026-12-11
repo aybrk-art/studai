@@ -102,6 +102,16 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
             None => false,
             _ => return Err("Ajanın ağ izni geçersiz.".to_string()),
         };
+        let expertise = match rec.get("expertise") {
+            Some(Value::String(s)) => s.clone(),
+            None => String::new(),
+            _ => return Err("Ajanın uzmanlık etiketleri geçersiz.".to_string()),
+        };
+        let instructions = match rec.get("instructions") {
+            Some(Value::String(s)) => s.clone(),
+            None => String::new(),
+            _ => return Err("Ajanın özel talimatı geçersiz.".to_string()),
+        };
 
         if !PROVIDER_NAMES.contains(&provider.as_str()) {
             return Err("Ajanın sağlayıcısı, modeli veya rolü geçersiz.".to_string());
@@ -113,7 +123,8 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
         agents.insert(
             key.clone(),
             Agent::new(provider, model, role, key == "main" || enabled)
-                .with_permissions(can_write, allow_mcp, allow_network),
+                .with_permissions(can_write, allow_mcp, allow_network)
+                .with_profile(expertise, instructions),
         );
     }
 
@@ -154,9 +165,16 @@ mod tests {
         let mut agents = load_agents_from(&current, &legacy).unwrap();
         assert_eq!(agents["main"], Agent::new("Codex", "custom", "Ana yönetici", true));
         agents.remove("ui");
-        agents.insert("animation".to_string(), Agent::new("Codex", "", "Özel animasyon", false));
+        agents.insert(
+            "animation".to_string(),
+            Agent::new("Codex", "", "Özel animasyon", false)
+                .with_profile("blender, rigging, fbx", "Export clean 60fps clips."),
+        );
         save_agents_to(&agents, &current).unwrap();
-        assert_eq!(load_agents_from(&current, &legacy).unwrap(), agents);
+        let reloaded = load_agents_from(&current, &legacy).unwrap();
+        assert_eq!(reloaded, agents);
+        assert_eq!(reloaded["animation"].expertise, "blender, rigging, fbx");
+        assert_eq!(reloaded["animation"].instructions, "Export clean 60fps clips.");
         assert!(legacy.exists());
     }
 }

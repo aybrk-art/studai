@@ -1319,6 +1319,22 @@ textarea:focus-visible {
 .idleStatus.off {
   color: var(--outline);
 }
+.tagRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 3px;
+}
+.expChip {
+  font:
+    500 10px/13px "Mono",
+    monospace;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--hover);
+  border: 1px solid var(--line-soft);
+  color: var(--muted);
+}
 
 /* Execution Logs in Right Sidebar */
 .logBox {
@@ -1537,9 +1553,29 @@ select:hover {
   border-color: var(--outline);
 }
 input:not([type="checkbox"]):focus-visible,
-select:focus-visible {
+select:focus-visible,
+.field textarea:focus-visible {
   outline: none;
   border-color: var(--blue);
+}
+.field textarea {
+  width: 100%;
+  min-height: 58px;
+  max-height: 140px;
+  resize: vertical;
+  background: var(--lowest);
+  border: 1px solid var(--line);
+  padding: 8px 10px;
+  border-radius: 6px;
+  font:
+    400 13px/18px "Geist",
+    "Inter",
+    sans-serif;
+  color: var(--fg);
+  transition: border-color 100ms ease-out;
+}
+.field textarea:hover {
+  border-color: var(--outline);
 }
 
 .selectWrap {

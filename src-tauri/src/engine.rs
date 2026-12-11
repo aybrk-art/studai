@@ -68,6 +68,10 @@ pub struct Agent {
     pub allow_mcp: bool,
     #[serde(default)]
     pub allow_network: bool,
+    #[serde(default)]
+    pub expertise: String,
+    #[serde(default)]
+    pub instructions: String,
 }
 
 fn default_true() -> bool {
@@ -84,6 +88,8 @@ impl Agent {
             can_write: false,
             allow_mcp: false,
             allow_network: false,
+            expertise: String::new(),
+            instructions: String::new(),
         }
     }
 
@@ -96,6 +102,12 @@ impl Agent {
         self.can_write = can_write;
         self.allow_mcp = allow_mcp;
         self.allow_network = allow_network;
+        self
+    }
+
+    pub fn with_profile(mut self, expertise: impl Into<String>, instructions: impl Into<String>) -> Self {
+        self.expertise = head_chars(expertise.into().trim(), 240);
+        self.instructions = head_chars(instructions.into().trim(), 1200);
         self
     }
 }
@@ -866,7 +878,7 @@ where
             } else {
                 agent.model.clone()
             };
-            json!({
+            let mut entry = json!({
                 "agent_id": key,
                 "role": role,
                 "provider": agent.provider,
@@ -874,7 +886,11 @@ where
                 "can_write": agent.can_write && valid_project.is_some(),
                 "allow_mcp": agent.allow_mcp,
                 "allow_network": agent.allow_network,
-            })
+            });
+            if !agent.expertise.trim().is_empty() {
+                entry["expertise"] = Value::String(head_chars(agent.expertise.trim(), 240));
+            }
+            entry
         })
         .collect();
 
@@ -899,7 +915,7 @@ where
 
     let prompt = format!(
         "You are the main orchestrator. Do not use tools, modify files, or run commands directly. \
-         Reply directly to simple messages in the user's language; delegate only to the specialists needed. \
+         Reply directly to simple messages in the user's language; match each request to specialist roles and expertise tags in the roster and delegate only to the specialists needed. \
          Write every delegated task instruction in concise, clear English for accuracy and lower token usage. \
          Specialists with can_write:true can create/edit files and run local commands inside the selected project folder; \
          allow_mcp:true enables the user's configured MCP servers (e.g., Roblox Studio, Blender MCP); \
@@ -1040,8 +1056,21 @@ where
                     caps.push("Respond with text, recommendations, or code snippets only. Do not use tools, run commands, or modify files.".to_string());
                 }
 
+                let mut profile = Vec::new();
+                if !agent.expertise.trim().is_empty() {
+                    profile.push(format!("Expertise: {}.", head_chars(agent.expertise.trim(), 240)));
+                }
+                if !agent.instructions.trim().is_empty() {
+                    profile.push(format!("Role instructions: {}", head_chars(agent.instructions.trim(), 1200)));
+                }
+                let profile_prefix = if profile.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", profile.join(" "))
+                };
+
                 let worker_prompt = format!(
-                    "Specialist role: {role}. {} Respond concisely in English so the orchestrator can synthesize your output cleanly.\nUser request: {question}\nTask: {instruction}",
+                    "Specialist role: {role}.{profile_prefix} {} Respond concisely in English so the orchestrator can synthesize your output cleanly.\nUser request: {question}\nTask: {instruction}",
                     caps.join(" ")
                 );
                 let invoke_opts = InvokeOptions {
@@ -1138,7 +1167,9 @@ mod tests {
         agents.insert("main".to_string(), Agent::new("Codex", "mgr", "Ana", true));
         agents.insert(
             "modeler".to_string(),
-            Agent::new("Codex", "w1", "Modelleme", true).with_permissions(true, true, false),
+            Agent::new("Codex", "w1", "Modelleme", true)
+                .with_permissions(true, true, false)
+                .with_profile("blender, 3d, mesh", "Always verify saved .blend files."),
         );
 
         let saw_pol = Mutex::new(Vec::new());
@@ -1152,11 +1183,14 @@ mod tests {
                 if agent.model == "mgr" && prompt.contains("Specialist roster") {
                     assert!(prompt.contains("\"can_write\":true"));
                     assert!(prompt.contains("\"allow_mcp\":true"));
-                    return Ok(r#"{"tasks":[{"agent_id":"modeler","task":"Küp oluştur"}]}"#.to_string());
+                    assert!(prompt.contains("\"expertise\":\"blender, 3d, mesh\""));
+                    return Ok(r#"{"tasks":[{"agent_id":"modeler","task":"Create a cube"}]}"#.to_string());
                 }
                 if agent.model == "mgr" {
                     return Ok("Tamam".to_string());
                 }
+                assert!(prompt.contains("Expertise: blender, 3d, mesh."));
+                assert!(prompt.contains("Role instructions: Always verify saved .blend files."));
                 saw_pol.lock().unwrap().push((opts.policy, opts.workspace_dir.map(Path::to_path_buf)));
                 Ok("Kup.blend kaydedildi".to_string())
             },
