@@ -105,6 +105,13 @@ const I18N = {
       "Örn. Headless Blender Python kullan, kaydedilen .blend dosyasını doğrula…",
     providerLabel: "Sağlayıcı",
     modelLabel: "Model",
+    effortLabel: "Düşünme seviyesi",
+    effortAuto: "Otomatik (CLI varsayılanı)",
+    effortLow: "Düşük",
+    effortMedium: "Orta",
+    effortHigh: "Yüksek",
+    turnEffortTitle: "Bu mesaj için düşünme seviyesini değiştir",
+    turnEffortPrefix: "Düşünme",
     catalog: "Katalog",
     catalogCount: "Katalog ({n})",
     loading: "Yükleniyor…",
@@ -217,6 +224,13 @@ const I18N = {
       "e.g. Use headless Blender Python scripts and verify saved .blend files…",
     providerLabel: "Provider",
     modelLabel: "Model",
+    effortLabel: "Reasoning effort",
+    effortAuto: "Auto (CLI default)",
+    effortLow: "Low",
+    effortMedium: "Medium",
+    effortHigh: "High",
+    turnEffortTitle: "Cycle reasoning effort for this message",
+    turnEffortPrefix: "Effort",
     catalog: "Catalog",
     catalogCount: "Catalog ({n})",
     loading: "Loading…",
@@ -300,6 +314,7 @@ function applyStaticLang() {
     attachBtn.innerHTML = ico("attach_file") + " " + esc(t("attach"));
   const teamBtn = $("#team");
   if (teamBtn) teamBtn.innerHTML = ico("alternate_email") + " " + esc(t("agents"));
+  syncEffortButton();
   setTitle("#send", t("sendTitle"));
   setText(".activityTitle b", t("liveActivity"));
   setTitle("#size", t("resizeTitle"));
@@ -319,6 +334,7 @@ let api,
   serial = 0,
   noticeTimer,
   formId,
+  turnEffort = "",
   renderTicket = 0,
   appliedTicket = 0,
   catalogList = [],
@@ -330,6 +346,30 @@ let api,
 const waits = new Map(),
   overlay = $("#modalOverlay"),
   dialog = $("#dialog");
+
+const EFFORT_CYCLE = ["", "low", "medium", "high"];
+
+function effortName(level) {
+  if (level === "low") return t("effortLow");
+  if (level === "medium") return t("effortMedium");
+  if (level === "high") return t("effortHigh");
+  return t("auto");
+}
+
+function effortTag(a) {
+  return a && a.effort ? " · " + effortName(a.effort) : "";
+}
+
+function syncEffortButton() {
+  const btn = $("#effortBtn");
+  if (!btn) return;
+  btn.innerHTML =
+    ico("psychology") +
+    " " +
+    esc(t("turnEffortPrefix") + ": " + effortName(turnEffort));
+  btn.title = t("turnEffortTitle");
+  btn.classList.toggle("activeEffort", Boolean(turnEffort));
+}
 
 function isModalOpen() {
   return !overlay.classList.contains("hidden");
@@ -853,6 +893,7 @@ async function render() {
         a.provider +
           " · " +
           (a.model || t("cliDefault")) +
+          effortTag(a) +
           (!isMain ? permTags(a) : ""),
       ) +
       "</div>" +
@@ -925,7 +966,13 @@ async function render() {
       '"></b><span class="cardTitle ellipsis">' +
       esc(a.role) +
       '</span></span><span class="cardMeta ellipsis">' +
-      esc(a.provider + " · " + (a.model || t("cliDefault")) + permTags(a)) +
+      esc(
+        a.provider +
+          " · " +
+          (a.model || t("cliDefault")) +
+          effortTag(a) +
+          permTags(a),
+      ) +
       "</span>" +
       tagChips(a) +
       '</span><span class="' +
@@ -1147,6 +1194,22 @@ async function edit(id) {
       ico("expand_more") +
       "</button></div>" +
       '<div id="catalogMenu" class="catalogMenu hidden" role="listbox"></div></div></div>' +
+      '<div class="field"><label for="effort">' +
+      esc(t("effortLabel")) +
+      '</label><select id="effort">' +
+      '<option value="">' +
+      esc(t("effortAuto")) +
+      "</option>" +
+      '<option value="low">' +
+      esc(t("effortLow")) +
+      "</option>" +
+      '<option value="medium">' +
+      esc(t("effortMedium")) +
+      "</option>" +
+      '<option value="high">' +
+      esc(t("effortHigh")) +
+      "</option>" +
+      "</select></div>" +
       (id !== "main"
         ? '<div class="field"><label for="expertise">' +
           esc(t("expertiseLabel")) +
@@ -1197,6 +1260,7 @@ async function edit(id) {
   roleInput.value = a.role;
   providerSelect.value = a.provider;
   modelInput.value = a.model;
+  if ($("#effort")) $("#effort").value = a.effort || "";
   if ($("#expertise")) $("#expertise").value = a.expertise || "";
   if ($("#instructions")) $("#instructions").value = a.instructions || "";
   if ($("#enabled")) $("#enabled").checked = a.enabled;
@@ -1403,6 +1467,7 @@ async function act(cmd, val = "") {
         role: $("#role").value,
         provider: $("#provider").value,
         model: $("#model").value,
+        effort: $("#effort")?.value ?? "",
         enabled: $("#enabled")?.checked ?? true,
         can_write: $("#canWrite")?.checked ?? false,
         allow_mcp: $("#allowMcp")?.checked ?? false,
@@ -1480,11 +1545,18 @@ async function act(cmd, val = "") {
     case "theme":
       theme();
       break;
+    case "effort":
+      {
+        const idx = EFFORT_CYCLE.indexOf(turnEffort);
+        turnEffort = EFFORT_CYCLE[(idx + 1) % EFFORT_CYCLE.length];
+        syncEffortButton();
+      }
+      break;
     case "send":
       {
         const v = $("#prompt").value;
         if (v.trim()) {
-          await rpc("send", v);
+          await rpc("send", { text: v, effort: turnEffort });
           $("#prompt").value = "";
         }
       }
@@ -1566,6 +1638,7 @@ for (const [id, c, v] of [
   ["search", "search"],
   ["theme", "theme"],
   ["team", "agents"],
+  ["effortBtn", "effort"],
   ["settings", "settings"],
   ["langToggle", "lang"],
   ["send", "send"],

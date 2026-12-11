@@ -9,8 +9,9 @@ pub mod settings;
 use account_status::{cli_version, require_plan, status_text};
 use chrono::Local;
 use engine::{
-    arguments, executable, home_dir, invoke, orchestrate_in_workspace, provider_env,
-    run_command_timeout, Agent, HistoryMessage, TaskEvent, CREATE_NEW_CONSOLE, PROVIDER_NAMES,
+    arguments, executable, home_dir, invoke, normalize_effort, orchestrate_with_options,
+    provider_env, run_command_timeout, Agent, HistoryMessage, TaskEvent, CREATE_NEW_CONSOLE,
+    PROVIDER_NAMES,
 };
 use model_catalog::{list_models, CLAUDE_ALIASES};
 use rusqlite::{params, Connection};
@@ -215,7 +216,15 @@ fn handle_action(
             guard.snapshot()
         }
         "send" => {
-            let text = arg.as_str().unwrap_or("").to_string();
+            let (text, effort_raw) = if let Some(s) = arg.as_str() {
+                (s.to_string(), "")
+            } else {
+                (
+                    arg.get("text").and_then(Value::as_str).unwrap_or("").to_string(),
+                    arg.get("effort").and_then(Value::as_str).unwrap_or(""),
+                )
+            };
+            let effort_override = normalize_effort(effort_raw)?;
             let (chat, question, project_dir, agents_snap, history) = {
                 let mut guard = state.inner.lock().unwrap();
                 if guard.busy.is_some() || text.trim().is_empty() {
@@ -314,11 +323,12 @@ fn handle_action(
                     emit_changed(&app_clone, "state");
                 };
 
-                let outcome = orchestrate_in_workspace(
+                let outcome = orchestrate_with_options(
                     &question,
                     &agents_snap,
                     &history,
                     project_dir.as_deref(),
+                    effort_override,
                     &|msg| record_and_emit("log", Value::String(msg.to_string())),
                     &|agent, prompt, opts| invoke(agent, prompt, opts),
                     Some(&|ev: TaskEvent| {
@@ -527,12 +537,15 @@ fn handle_action(
                 } else {
                     ""
                 };
+                let effort_raw = arg.get("effort").and_then(Value::as_str).unwrap_or("");
+                let effort = normalize_effort(effort_raw)?.unwrap_or("");
                 if role.is_empty() {
                     return Err("Rol adı gir.".to_string());
                 }
                 let agent = Agent::new(provider, model, role, enabled)
                     .with_permissions(can_write, allow_mcp, allow_network)
-                    .with_profile(expertise, instructions);
+                    .with_profile(expertise, instructions)
+                    .with_effort(effort);
                 arguments(&agent)?;
                 updated.insert(key, agent);
             }

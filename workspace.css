@@ -1063,6 +1063,13 @@ textarea:focus-visible {
 .toolsLeft button i {
   font-size: 15px;
 }
+.toolsLeft button.activeEffort {
+  color: var(--blue);
+  background: var(--blue-bg);
+}
+.toolsLeft button.activeEffort i {
+  color: var(--blue);
+}
 #send {
   width: 28px;
   height: 28px;

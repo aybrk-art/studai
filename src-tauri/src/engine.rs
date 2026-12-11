@@ -23,6 +23,17 @@ pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
 pub const PROVIDER_NAMES: [&str; 3] = ["Claude Code", "Codex", "Antigravity"];
+pub const EFFORT_LEVELS: [&str; 4] = ["", "low", "medium", "high"];
+
+pub fn normalize_effort(raw: &str) -> Result<Option<&'static str>, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" => Ok(None),
+        "low" => Ok(Some("low")),
+        "medium" => Ok(Some("medium")),
+        "high" => Ok(Some("high")),
+        _ => Err("Düşünme seviyesi geçersiz.".to_string()),
+    }
+}
 
 pub fn provider_command(provider: &str) -> Option<&'static str> {
     match provider {
@@ -72,6 +83,8 @@ pub struct Agent {
     pub expertise: String,
     #[serde(default)]
     pub instructions: String,
+    #[serde(default)]
+    pub effort: String,
 }
 
 fn default_true() -> bool {
@@ -90,6 +103,7 @@ impl Agent {
             allow_network: false,
             expertise: String::new(),
             instructions: String::new(),
+            effort: String::new(),
         }
     }
 
@@ -110,6 +124,12 @@ impl Agent {
         self.instructions = head_chars(instructions.into().trim(), 1200);
         self
     }
+
+    pub fn with_effort(mut self, effort: impl Into<String>) -> Self {
+        let raw = effort.into();
+        self.effort = normalize_effort(&raw).ok().flatten().unwrap_or("").to_string();
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -117,6 +137,7 @@ pub struct ExecutionPolicy {
     pub allow_write: bool,
     pub allow_mcp: bool,
     pub allow_network: bool,
+    pub effort_override: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -321,6 +342,10 @@ pub fn arguments_with_policy(agent: &Agent, policy: ExecutionPolicy) -> Result<V
     if !model.is_empty() && !is_valid_model_id(model) {
         return Err("Model kimliği geçersiz.".to_string());
     }
+    let effort = match policy.effort_override {
+        Some(e) => normalize_effort(e)?,
+        None => normalize_effort(&agent.effort)?,
+    };
     let mut args: Vec<String> = match agent.provider.as_str() {
         "Claude Code" => {
             let mut a: Vec<String> = vec![
@@ -331,6 +356,9 @@ pub fn arguments_with_policy(agent: &Agent, policy: ExecutionPolicy) -> Result<V
                 if policy.allow_write { "acceptEdits" } else { "plan" }.into(),
                 "--no-session-persistence".into(),
             ];
+            if let Some(eff) = effort {
+                a.extend(["--effort".into(), eff.into()]);
+            }
             let mut allowed_tools: Vec<&str> = Vec::new();
             if policy.allow_write {
                 allowed_tools.extend(["Read", "Edit", "Write", "Glob", "Grep", "Bash"]);
@@ -353,6 +381,9 @@ pub fn arguments_with_policy(agent: &Agent, policy: ExecutionPolicy) -> Result<V
         }
         "Codex" => {
             let mut a: Vec<String> = vec!["-a".into(), "never".into()];
+            if let Some(eff) = effort {
+                a.extend(["-c".into(), format!("model_reasoning_effort={eff}")]);
+            }
             if policy.allow_network {
                 a.push("--search".into());
                 if policy.allow_write {
@@ -375,7 +406,7 @@ pub fn arguments_with_policy(agent: &Agent, policy: ExecutionPolicy) -> Result<V
         }
         "Antigravity" => {
             let any_perm = policy.allow_write || policy.allow_mcp || policy.allow_network;
-            vec![
+            let mut a: Vec<String> = vec![
                 "--input-format".into(),
                 "stream-json".into(),
                 "--output-format".into(),
@@ -383,7 +414,11 @@ pub fn arguments_with_policy(agent: &Agent, policy: ExecutionPolicy) -> Result<V
                 "--mode".into(),
                 if any_perm { "auto" } else { "plan" }.into(),
                 "--sandbox".into(),
-            ]
+            ];
+            if let Some(eff) = effort {
+                a.extend(["--effort".into(), eff.into()]);
+            }
+            a
         }
         _ => return Err("Bilinmeyen sağlayıcı.".to_string()),
     };
@@ -621,6 +656,7 @@ pub fn invoke(agent: &Agent, prompt: &str, options: InvokeOptions<'_>) -> Result
         allow_write: options.policy.allow_write && has_valid_dir,
         allow_mcp: options.policy.allow_mcp,
         allow_network: options.policy.allow_network,
+        effort_override: options.policy.effort_override,
     };
     let mut args = arguments_with_policy(agent, effective)?;
     let binary = executable(&agent.provider)?;
@@ -804,6 +840,85 @@ impl Semaphore {
     }
 }
 
+pub fn compact_history(history: &[HistoryMessage], budget: usize) -> Vec<Value> {
+    if history.is_empty() || budget == 0 {
+        return Vec::new();
+    }
+    static CODE_BLOCK: OnceLock<Regex> = OnceLock::new();
+    let re_code = CODE_BLOCK.get_or_init(|| Regex::new(r"(?s)```[^\n]*\n.*?```").unwrap());
+
+    let collapse_code = |text: &str, max_block: usize| -> String {
+        re_code
+            .replace_all(text, |caps: &regex::Captures<'_>| {
+                let m = caps.get(0).map(|x| x.as_str()).unwrap_or("");
+                let len = m.chars().count();
+                if len > max_block {
+                    format!("[code block omitted: {len} chars]")
+                } else {
+                    m.to_string()
+                }
+            })
+            .into_owned()
+    };
+
+    let recent_count = 4usize.min(history.len());
+    let recent_start = history.len() - recent_count;
+    let older_slice = &history[..recent_start];
+    let recent_slice = &history[recent_start..];
+
+    let mut recent_entries: Vec<Value> = Vec::new();
+    let mut remaining = budget;
+    for (rev_idx, msg) in recent_slice.iter().rev().enumerate() {
+        let max_msg = if rev_idx < 2 { 2800 } else { 1400 }.min(remaining);
+        if max_msg == 0 {
+            break;
+        }
+        let cleaned = if rev_idx < 2 {
+            msg.content.clone()
+        } else {
+            collapse_code(&msg.content, 500)
+        };
+        let content = tail_chars(&cleaned, max_msg);
+        let len = content.chars().count();
+        recent_entries.insert(0, json!({"role": msg.role, "content": content}));
+        remaining = remaining.saturating_sub(len);
+    }
+
+    let mut out: Vec<Value> = Vec::new();
+    if !older_slice.is_empty() && remaining >= 120 {
+        let take_older = older_slice.len().min(6);
+        let mut digest_parts: Vec<String> = Vec::new();
+        let per_older = (remaining / take_older).clamp(80, 240);
+        // Keep earliest turn + most recent older turns so original goal is preserved.
+        let mut indices: Vec<usize> = Vec::new();
+        indices.push(0);
+        let tail_start = older_slice.len().saturating_sub(take_older.saturating_sub(1));
+        for i in tail_start..older_slice.len() {
+            if i != 0 {
+                indices.push(i);
+            }
+        }
+        for i in indices {
+            let msg = &older_slice[i];
+            let compact = collapse_code(&msg.content, 120)
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let snippet = head_chars(&compact, per_older);
+            if !snippet.is_empty() {
+                digest_parts.push(format!("{}: {}", msg.role, snippet));
+            }
+        }
+        if !digest_parts.is_empty() {
+            let summary = head_chars(&digest_parts.join(" | "), remaining);
+            out.push(json!({"role": "summary", "content": summary}));
+        }
+    }
+
+    out.extend(recent_entries);
+    out
+}
+
 pub fn orchestrate<F, L, T>(
     question: &str,
     agents: &BTreeMap<String, Agent>,
@@ -836,6 +951,25 @@ where
     L: Fn(&str) + Sync,
     T: Fn(TaskEvent) + Sync,
 {
+    orchestrate_with_options(question, agents, history, project_dir, None, log, call, on_task, max_workers)
+}
+
+pub fn orchestrate_with_options<F, L, T>(
+    question: &str,
+    agents: &BTreeMap<String, Agent>,
+    history: &[HistoryMessage],
+    project_dir: Option<&Path>,
+    effort_override: Option<&'static str>,
+    log: &L,
+    call: &F,
+    on_task: Option<&T>,
+    max_workers: usize,
+) -> Result<String, String>
+where
+    F: Fn(&Agent, &str, InvokeOptions<'_>) -> Result<String, String> + Sync,
+    L: Fn(&str) + Sync,
+    T: Fn(TaskEvent) + Sync,
+{
     let main = agents
         .get("main")
         .ok_or_else(|| "Ana yönetici bulunamadı.".to_string())?;
@@ -852,18 +986,11 @@ where
         .collect();
     let enabled_ids: HashSet<String> = enabled_map.keys().cloned().collect();
 
-    let mut context: Vec<Value> = Vec::new();
-    let mut remaining: usize = 16000;
-    let slice_start = history.len().saturating_sub(8);
-    for msg in history[slice_start..].iter().rev() {
-        let content = tail_chars(&msg.content, remaining);
-        let len = content.chars().count();
-        context.insert(0, json!({"role": msg.role, "content": content}));
-        remaining = remaining.saturating_sub(len);
-        if remaining == 0 {
-            break;
-        }
-    }
+    let context = compact_history(history, 10_000);
+    let main_policy = ExecutionPolicy {
+        effort_override,
+        ..ExecutionPolicy::default()
+    };
 
     let roster: Vec<Value> = enabled_map
         .iter()
@@ -905,10 +1032,11 @@ where
             &context_text,
             &roster_text,
             !enabled_map.is_empty(),
+            effort_override,
             call,
             &|payload| {
                 let tasks = validated_tasks(payload, &enabled_ids);
-                run_tasks(&tasks, &enabled_map, question, valid_project, log, call, on_task, max_workers)
+                run_tasks(&tasks, &enabled_map, question, valid_project, effort_override, log, call, on_task, max_workers)
             },
         );
     }
@@ -925,7 +1053,14 @@ where
          Specialist roster: {roster_text}\nHistory: {context_text}\nUser: {question}"
     );
     log("Ana model · Görev seçimi");
-    let raw = call(main, &prompt, InvokeOptions::default())?;
+    let raw = call(
+        main,
+        &prompt,
+        InvokeOptions {
+            policy: main_policy,
+            ..InvokeOptions::default()
+        },
+    )?;
     let plan = match decode_plan(&raw) {
         Ok(p) => p,
         Err(_) => {
@@ -944,7 +1079,7 @@ where
         return Ok(raw);
     }
 
-    let results = run_tasks(&tasks, &enabled_map, question, valid_project, log, call, on_task, max_workers);
+    let results = run_tasks(&tasks, &enabled_map, question, valid_project, effort_override, log, call, on_task, max_workers);
     log("Ana model · Sonuçları birleştiriyor");
     let results_json = serde_json::to_string(&results).unwrap();
     let merge_prompt = format!(
@@ -954,7 +1089,14 @@ where
          Clearly report any failed agents or incomplete work.\n\
          History: {context_text}\nUser: {question}\nSpecialist outputs: {results_json}"
     );
-    call(main, &merge_prompt, InvokeOptions::default())
+    call(
+        main,
+        &merge_prompt,
+        InvokeOptions {
+            policy: main_policy,
+            ..InvokeOptions::default()
+        },
+    )
 }
 
 pub fn run_tasks<F, L, T>(
@@ -962,6 +1104,7 @@ pub fn run_tasks<F, L, T>(
     enabled: &BTreeMap<String, Agent>,
     question: &str,
     project_dir: Option<&Path>,
+    effort_override: Option<&'static str>,
     log: &L,
     call: &F,
     on_task: Option<&T>,
@@ -1007,6 +1150,7 @@ where
                     allow_write: agent.can_write && project_dir.map(Path::is_dir).unwrap_or(false),
                     allow_mcp: agent.allow_mcp,
                     allow_network: agent.allow_network,
+                    effort_override,
                 };
                 let _writer_guard = if policy.allow_write {
                     Some(write_lock_ref.lock().unwrap())
@@ -1131,7 +1275,7 @@ mod tests {
         assert!(arguments(&Agent::new("Codex", "", "", true))
             .unwrap()
             .contains(&"read-only".to_string()));
-        let write_pol = ExecutionPolicy { allow_write: true, allow_mcp: false, allow_network: false };
+        let write_pol = ExecutionPolicy { allow_write: true, allow_mcp: false, allow_network: false, effort_override: None };
         assert!(arguments_with_policy(&Agent::new("Codex", "", "", true), write_pol)
             .unwrap()
             .contains(&"workspace-write".to_string()));
@@ -1142,7 +1286,7 @@ mod tests {
             .unwrap()
             .contains(&"auto".to_string()));
 
-        let full_pol = ExecutionPolicy { allow_write: true, allow_mcp: true, allow_network: true };
+        let full_pol = ExecutionPolicy { allow_write: true, allow_mcp: true, allow_network: true, effort_override: None };
         let codex_full = arguments_with_policy(&Agent::new("Codex", "", "", true), full_pol).unwrap();
         assert!(!codex_full.contains(&"--ignore-user-config".to_string()));
         assert!(codex_full.contains(&"--search".to_string()));
@@ -1153,6 +1297,18 @@ mod tests {
         let allow_arr = agy_cfg["permissions"]["allow"].as_array().unwrap();
         assert!(allow_arr.iter().any(|v| v.as_str() == Some("mcp(*)")));
         assert!(allow_arr.iter().any(|v| v.as_str() == Some("read_url(*)")));
+
+        // Reasoning effort flags across all 3 official CLIs + per-turn override.
+        let codex_high = arguments(&Agent::new("Codex", "", "", true).with_effort("high")).unwrap();
+        assert!(codex_high.contains(&"model_reasoning_effort=high".to_string()));
+        let claude_med = arguments(&Agent::new("Claude Code", "opus", "", true).with_effort("medium")).unwrap();
+        assert!(claude_med.windows(2).any(|w| w == ["--effort", "medium"]));
+        let agy_low = arguments(&Agent::new("Antigravity", "", "", true).with_effort("low")).unwrap();
+        assert!(agy_low.windows(2).any(|w| w == ["--effort", "low"]));
+        let override_pol = ExecutionPolicy { effort_override: Some("low"), ..ExecutionPolicy::default() };
+        let codex_override = arguments_with_policy(&Agent::new("Codex", "", "", true).with_effort("high"), override_pol).unwrap();
+        assert!(codex_override.contains(&"model_reasoning_effort=low".to_string()));
+        assert!(!codex_override.contains(&"model_reasoning_effort=high".to_string()));
 
         assert!(arguments(&Agent::new("Antigravity", "", "", true))
             .unwrap()
@@ -1202,10 +1358,33 @@ mod tests {
         assert_eq!(
             *saw_pol.lock().unwrap(),
             vec![(
-                ExecutionPolicy { allow_write: true, allow_mcp: true, allow_network: false },
+                ExecutionPolicy { allow_write: true, allow_mcp: true, allow_network: false, effort_override: None },
                 Some(dir.path().to_path_buf())
             )]
         );
+    }
+
+    #[test]
+    fn test_compact_history_trims_long_threads_and_code_blocks() {
+        let big_code = format!("Here is code:\n```rust\n{}\n```", "let x = 1;\n".repeat(120));
+        let mut history = vec![
+            HistoryMessage { role: "user".into(), content: "Initial project goal: build a Roblox obby".into() },
+            HistoryMessage { role: "assistant".into(), content: big_code.clone() },
+            HistoryMessage { role: "user".into(), content: "Add checkpoints".into() },
+            HistoryMessage { role: "assistant".into(), content: big_code },
+            HistoryMessage { role: "user".into(), content: "Now add leaderboard".into() },
+            HistoryMessage { role: "assistant".into(), content: "Leaderboard added.".into() },
+        ];
+        let compacted = compact_history(&history, 4000);
+        assert_eq!(compacted[0]["role"], "summary");
+        assert!(compacted[0]["content"].as_str().unwrap().contains("Initial project goal"));
+        let serialized = serde_json::to_string(&compacted).unwrap();
+        assert!(serialized.contains("[code block omitted:"));
+        assert!(serialized.len() < 4600);
+        history.truncate(2);
+        let short = compact_history(&history, 4000);
+        assert_eq!(short.len(), 2);
+        assert_eq!(short[0]["role"], "user");
     }
 
     #[test]

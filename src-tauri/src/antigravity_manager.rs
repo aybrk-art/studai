@@ -47,6 +47,7 @@ pub fn manage<F, D>(
     context: &str,
     roster: &str,
     has_workers: bool,
+    effort_override: Option<&'static str>,
     call: &F,
     delegate: &D,
 ) -> Result<String, String>
@@ -63,8 +64,19 @@ where
          Do not use any other tools and do not touch project files directly.\n\
          Specialist roster: {roster}\nHistory: {context}\nUser: {question}"
     );
+    let mgr_policy = crate::engine::ExecutionPolicy {
+        effort_override,
+        ..crate::engine::ExecutionPolicy::default()
+    };
     if !has_workers {
-        return call(agent, &prompt, InvokeOptions::default());
+        return call(
+            agent,
+            &prompt,
+            InvokeOptions {
+                policy: mgr_policy,
+                ..InvokeOptions::default()
+            },
+        );
     }
 
     let endpoint = format!("/{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
@@ -163,7 +175,7 @@ where
                 prepare_workspace: Some(&configure),
                 allowed_mcp: Some(&allowed),
                 workspace_dir: None,
-                policy: crate::engine::ExecutionPolicy::default(),
+                policy: mgr_policy,
             },
         );
         stop.store(true, Ordering::Relaxed);

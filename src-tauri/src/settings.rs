@@ -112,6 +112,14 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
             None => String::new(),
             _ => return Err("Ajanın özel talimatı geçersiz.".to_string()),
         };
+        let effort = match rec.get("effort") {
+            Some(Value::String(s)) => {
+                crate::engine::normalize_effort(s)?;
+                s.clone()
+            }
+            None => String::new(),
+            _ => return Err("Ajanın düşünme seviyesi geçersiz.".to_string()),
+        };
 
         if !PROVIDER_NAMES.contains(&provider.as_str()) {
             return Err("Ajanın sağlayıcısı, modeli veya rolü geçersiz.".to_string());
@@ -124,7 +132,8 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
             key.clone(),
             Agent::new(provider, model, role, key == "main" || enabled)
                 .with_permissions(can_write, allow_mcp, allow_network)
-                .with_profile(expertise, instructions),
+                .with_profile(expertise, instructions)
+                .with_effort(effort),
         );
     }
 
@@ -168,13 +177,15 @@ mod tests {
         agents.insert(
             "animation".to_string(),
             Agent::new("Codex", "", "Özel animasyon", false)
-                .with_profile("blender, rigging, fbx", "Export clean 60fps clips."),
+                .with_profile("blender, rigging, fbx", "Export clean 60fps clips.")
+                .with_effort("high"),
         );
         save_agents_to(&agents, &current).unwrap();
         let reloaded = load_agents_from(&current, &legacy).unwrap();
         assert_eq!(reloaded, agents);
         assert_eq!(reloaded["animation"].expertise, "blender, rigging, fbx");
         assert_eq!(reloaded["animation"].instructions, "Export clean 60fps clips.");
+        assert_eq!(reloaded["animation"].effort, "high");
         assert!(legacy.exists());
     }
 }
