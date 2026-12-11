@@ -35,8 +35,19 @@ Milestones are ordered by real-world user impact, safety, and technical dependen
 
 ---
 
-## Future · Ecosystem & Packaging
+## Planned · v0.7.0 (Opt-In BYO API Providers & Local Models)
+
+8. **Optional BYO API Key Providers (Strict Opt-In)**:
+   - Add explicit, opt-in direct API connectors for **OpenAI API**, **Anthropic API**, **Google Gemini API**, **OpenRouter**, and **OpenAI-compatible local servers** (e.g., **Ollama**, **LM Studio**, **vLLM**).
+   - Store user-supplied API keys exclusively in the **Windows Credential Manager / OS keyring** — never in plain JSON settings, SQLite, or logs.
+   - Maintain a strict separation from CLI subscription agents: Studai will never silently route or fall back to a paid API key unless the user explicitly assigns that API provider to an agent.
+9. **Extended Official CLI Harnesses**:
+   - Add optional adapters for additional official CLI tools (e.g., **Gemini CLI**, **OpenCode**, **Aider**).
+
+---
+
+## Future · Streaming, Packaging & Scale
 
 - Signed Windows installers (NSIS / MSI) and automated clean-machine acceptance testing.
 - Live streaming responses, in-flight task cancellation, and session resumption via Codex App Server and Antigravity ACP.
-- Additional official CLI harness adapters (e.g., Gemini CLI, OpenCode, Aider) and long-history pagination/search indexing.
+- Long-history pagination and full-text search indexing.
