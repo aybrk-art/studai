@@ -132,7 +132,7 @@ cargo build --release --manifest-path src-tauri/Cargo.toml
 ├── assets/                 # Local variable fonts (Geist, Geist Mono, Inter, Material Symbols)
 ├── BASLAT.bat              # Windows quick launcher
 ├── PROJECT.md              # Product scope & provider compliance notes
-└── ROADMAP.md              # Upcoming milestones (Git worktrees, quota routing, drag-and-drop)
+└── ROADMAP.md              # Upcoming milestones (Per-agent MCP Hub, SKILL.md, pipelines, worktrees, BYO APIs)
 ```
 
 ---
