@@ -864,21 +864,46 @@ async function render() {
   }
 
   function idleRow(id, a, task) {
+    const connected = isConnected(a.provider);
+    const offline = isOffline(a.provider);
     const st = task
       ? taskText[task.status]
       : !a.enabled
         ? t("disabled")
-        : isOffline(a.provider)
+        : offline
           ? t("offline")
           : t("ready");
+    const dotCls = !a.enabled
+      ? "taskDot off"
+      : connected
+        ? "taskDot on"
+        : "taskDot wait";
+    const dotTitle = !a.enabled
+      ? t("disabled")
+      : connected
+        ? t("canReceiveTasks")
+        : t("canReceiveTasks") + " · " + t("offline");
+    const statusCls = !a.enabled
+      ? "idleStatus off"
+      : connected && !task
+        ? "idleStatus ready"
+        : "idleStatus";
     return (
-      '<button type="button" class="idleRow" data-c="edit" data-v="' +
+      '<button type="button" class="idleRow' +
+      (a.enabled ? "" : " isDisabled") +
+      '" data-c="edit" data-v="' +
       esc(id) +
-      '"><span class="idleInfo"><span class="cardTitle ellipsis">' +
+      '"><span class="idleInfo"><span class="idleTitleRow"><b class="' +
+      dotCls +
+      '" title="' +
+      esc(dotTitle) +
+      '"></b><span class="cardTitle ellipsis">' +
       esc(a.role) +
-      '</span><span class="cardMeta ellipsis">' +
+      '</span></span><span class="cardMeta ellipsis">' +
       esc(a.provider + " · " + (a.model || t("cliDefault")) + permTags(a)) +
-      '</span></span><span class="idleStatus">' +
+      '</span></span><span class="' +
+      statusCls +
+      '">' +
       esc(st) +
       "</span></button>"
     );
