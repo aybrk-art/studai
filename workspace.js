@@ -39,6 +39,7 @@ const I18N = {
     navChat: "Sohbet",
     navAgents: "Ajan yönetimi",
     navProviders: "Model sağlayıcıları",
+    navMcp: "MCP Merkezi",
     navWorkflow: "Görev akışı",
     navFiles: "Proje dosyaları",
     navDiff: "Git değişiklikleri",
@@ -151,6 +152,29 @@ const I18N = {
       "Örn. Roblox projesinde Rojo + Luau kullanıyoruz; dist/ klasörüne dokunma; Blender 4.x Python API kullan…",
     clearMemory: "Temizle",
     newAgent: "Yeni ajan",
+    mcpHubTitle: "Merkezi MCP Hub",
+    mcpHubSection: "Studai MCP Sunucuları (tüm sağlayıcılarda ortak)",
+    mcpDiscoveredSection: "CLI'larda Otomatik Bulunan MCP Sunucuları",
+    mcpAdd: "MCP sunucusu ekle",
+    mcpEdit: "MCP sunucusunu düzenle",
+    mcpName: "Sunucu adı",
+    mcpNamePlaceholder: "Örn. blender, roblox, figma",
+    mcpTransport: "Aktarım türü",
+    mcpCommand: "Komut",
+    mcpCommandPlaceholder: "Örn. uvx veya npx",
+    mcpArgs: "Argümanlar (her satırda bir argüman)",
+    mcpArgsPlaceholder: "Örn.\n-y\n@modelcontextprotocol/server-filesystem",
+    mcpUrl: "MCP sunucu URL'si",
+    mcpUrlPlaceholder: "https://mcp.example.com/mcp",
+    mcpImport: "Hub'a aktar",
+    mcpImported: "Hub'da",
+    mcpNoneHub: "Henüz Studai Hub'a eklenmiş MCP sunucusu yok.",
+    mcpNoneDiscovered: "Kurulu CLI'larda kayıtlı MCP sunucusu bulunamadı.",
+    mcpAssignLabel: "Bu ajana özel MCP sunucuları",
+    mcpAssignHint:
+      "Belirli sunucuları seçersen ajan yalnızca onları kullanır (kota tasarrufu + izolasyon). Hiçbirini seçmezsen sağlayıcıdaki tüm MCP'ler açık kalır.",
+    mcpAssignEmpty: "Atanacak MCP bulunamadı. Sol menüdeki MCP Merkezi'nden ekleyebilirsin.",
+    mcpSourceHub: "Hub",
     toggleThemeBtn: "Açık / koyu tema değiştir",
     langLabel: "Arayüz dili",
     langTr: "Türkçe",
@@ -166,6 +190,7 @@ const I18N = {
     navChat: "Workspace chat",
     navAgents: "Agent management",
     navProviders: "Model providers",
+    navMcp: "MCP Hub",
     navWorkflow: "Workflow graph",
     navFiles: "Project files",
     navDiff: "Git diff & review",
@@ -277,6 +302,29 @@ const I18N = {
       "e.g. Use Rojo + Luau for Roblox; never touch dist/; use Blender 4.x Python API…",
     clearMemory: "Clear",
     newAgent: "New agent",
+    mcpHubTitle: "Centralized MCP Hub",
+    mcpHubSection: "Studai Hub Servers (shared across all providers)",
+    mcpDiscoveredSection: "Auto-Discovered CLI MCP Servers",
+    mcpAdd: "Add MCP server",
+    mcpEdit: "Edit MCP server",
+    mcpName: "Server name",
+    mcpNamePlaceholder: "e.g. blender, roblox, figma",
+    mcpTransport: "Transport",
+    mcpCommand: "Command",
+    mcpCommandPlaceholder: "e.g. uvx or npx",
+    mcpArgs: "Arguments (one per line)",
+    mcpArgsPlaceholder: "e.g.\n-y\n@modelcontextprotocol/server-filesystem",
+    mcpUrl: "MCP server URL",
+    mcpUrlPlaceholder: "https://mcp.example.com/mcp",
+    mcpImport: "Import to Hub",
+    mcpImported: "In Hub",
+    mcpNoneHub: "No Studai Hub MCP servers added yet.",
+    mcpNoneDiscovered: "No MCP servers detected in installed CLIs.",
+    mcpAssignLabel: "Assigned MCP servers for this agent",
+    mcpAssignHint:
+      "Select specific servers to restrict this agent strictly to those MCPs (saves quota & prevents tool bleed). Leave all unchecked to allow all MCPs on its provider.",
+    mcpAssignEmpty: "No MCP servers available yet. Add one in MCP Hub from the sidebar.",
+    mcpSourceHub: "Hub",
     toggleThemeBtn: "Toggle light / dark theme",
     langLabel: "Interface language",
     langTr: "Türkçe",
@@ -436,6 +484,7 @@ function navItems() {
     ["chat", t("navChat"), "forum"],
     ["agents", t("navAgents"), "smart_toy"],
     ["providers", t("navProviders"), "hub"],
+    ["mcp", t("navMcp"), "extension"],
     ["workflow", t("navWorkflow"), "account_tree"],
     ["attach", t("navFiles"), "folder_copy"],
     ["diff", t("navDiff"), "difference"],
@@ -459,9 +508,42 @@ function project() {
 function permTags(a) {
   const tags = [];
   if (a.can_write) tags.push(t("permWrite"));
-  if (a.allow_mcp) tags.push(t("permMcp"));
+  if (a.allow_mcp) {
+    const srvs = Array.isArray(a.mcp_servers) ? a.mcp_servers : [];
+    if (srvs.length === 1 || srvs.length === 2) {
+      tags.push(t("permMcp") + "(" + srvs.join(",") + ")");
+    } else if (srvs.length > 2) {
+      tags.push(t("permMcp") + "(" + srvs.length + ")");
+    } else {
+      tags.push(t("permMcp"));
+    }
+  }
   if (a.allow_network) tags.push(t("permNet"));
   return tags.length ? " · " + tags.join("+") : "";
+}
+
+function allMcpNames() {
+  const names = new Set(Object.keys(S?.mcp_hub || {}));
+  for (const s of S?.discovered_mcp || []) names.add(s.name);
+  return names;
+}
+
+function availableMcpForProvider(provider, selected = []) {
+  const map = new Map();
+  for (const [name, srv] of Object.entries(S?.mcp_hub || {})) {
+    map.set(name, { ...srv, source: t("mcpSourceHub") });
+  }
+  for (const srv of S?.discovered_mcp || []) {
+    if (srv.source === provider && !map.has(srv.name)) {
+      map.set(srv.name, srv);
+    }
+  }
+  for (const name of selected || []) {
+    if (!map.has(name)) {
+      map.set(name, { name, transport: "stdio", source: provider, enabled: true });
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name));
 }
 
 function basename(p) {
@@ -621,12 +703,15 @@ async function render() {
     : t("enabledCount", { n: enabledCount });
   runNode.classList.toggle("busy", active);
 
+  const mcpCount = allMcpNames().size;
   $("nav").innerHTML = navItems()
     .map(([k, v, i]) => {
       let badge = "";
       if (k === "chat") badge = '<span class="navDot"></span>';
       else if (k === "agents")
         badge = '<span class="navBadge">' + agentEntries.length + "</span>";
+      else if (k === "mcp" && mcpCount > 0)
+        badge = '<span class="navBadge">' + mcpCount + "</span>";
       else if (k === "providers")
         badge =
           '<span class="navDot' +
@@ -1255,6 +1340,7 @@ async function edit(id) {
           '<div class="checkHint">' +
           esc(t("canUseMcpHint")) +
           "</div>" +
+          '<div id="mcpPicker" class="mcpPicker hidden"></div>' +
           '<label class="checkRow"><input id="allowNetwork" type="checkbox"> ' +
           esc(t("canUseNet")) +
           "</label>" +
@@ -1287,10 +1373,57 @@ async function edit(id) {
   if ($("#allowNetwork")) $("#allowNetwork").checked = Boolean(a.allow_network);
   syncModelControls();
 
+  const selectedMcpSet = new Set(Array.isArray(a.mcp_servers) ? a.mcp_servers : []);
+  function renderMcpPicker() {
+    const box = $("#mcpPicker"),
+      allowEl = $("#allowMcp");
+    if (!box || !allowEl) return;
+    box.classList.toggle("hidden", !allowEl.checked);
+    if (!allowEl.checked) return;
+    const list = availableMcpForProvider(providerSelect.value, Array.from(selectedMcpSet));
+    box.innerHTML =
+      '<div class="mcpPickerHead">' +
+      esc(t("mcpAssignLabel")) +
+      '</div><div class="checkHint" style="margin:0">' +
+      esc(t("mcpAssignHint")) +
+      "</div>" +
+      (list.length
+        ? '<div class="mcpChoiceList">' +
+          list
+            .map(
+              (srv) =>
+                '<label class="mcpChoiceRow"><input type="checkbox" class="mcpChoice" value="' +
+                esc(srv.name) +
+                '"' +
+                (selectedMcpSet.has(srv.name) ? " checked" : "") +
+                '><span class="ellipsis">' +
+                esc(srv.name) +
+                '</span><span class="mcpSourceTag">' +
+                esc(srv.source) +
+                "</span></label>",
+            )
+            .join("") +
+          "</div>"
+        : '<div class="checkHint" style="margin:0">' +
+          esc(t("mcpAssignEmpty")) +
+          "</div>");
+    box.querySelectorAll(".mcpChoice").forEach((cb) => {
+      cb.onchange = () => {
+        if (cb.checked) selectedMcpSet.add(cb.value);
+        else selectedMcpSet.delete(cb.value);
+      };
+    });
+  }
+  if ($("#allowMcp")) {
+    $("#allowMcp").onchange = renderMcpPicker;
+    renderMcpPicker();
+  }
+
   providerSelect.onchange = () => {
     modelInput.value = "";
     syncModelControls();
     setCatalogOpen(false);
+    renderMcpPicker();
     models();
   };
   $("#toggleCatalog").onclick = () => setCatalogOpen(!catalogOpen, false);
@@ -1367,6 +1500,122 @@ async function models() {
       tell(e.message);
     }
   }
+}
+
+function mcpHub() {
+  const hubEntries = Object.values(S?.mcp_hub || {});
+  const hubNames = new Set(hubEntries.map((s) => s.name));
+  const discovered = S?.discovered_mcp || [];
+  const cmdSummary = (srv) =>
+    srv.transport === "http"
+      ? srv.url
+      : [srv.command, ...(srv.args || [])].filter(Boolean).join(" ");
+
+  modal(
+    t("mcpHubTitle"),
+    '<div class="mcpSectionTitle">' +
+      esc(t("mcpHubSection")) +
+      '</div><div class="dialogList">' +
+      (hubEntries.length
+        ? hubEntries
+            .map(
+              (srv) =>
+                '<div class="mcpRowCard"><div class="mcpRowInfo"><div class="mcpRowHead"><b>' +
+                esc(srv.name) +
+                '</b><span class="mcpSourceTag">' +
+                esc(srv.transport) +
+                '</span></div><span class="mcpRowCmd ellipsis">' +
+                esc(cmdSummary(srv)) +
+                '</span></div><div class="mcpRowActions">' +
+                button("editMcp", "", "edit", srv.name, "secondaryBtn") +
+                button("deleteMcp", "", "delete", srv.name, "danger") +
+                "</div></div>",
+            )
+            .join("")
+        : '<div class="catalogEmpty">' + esc(t("mcpNoneHub")) + "</div>") +
+      '</div><div class="mcpSectionTitle">' +
+      esc(t("mcpDiscoveredSection")) +
+      '</div><div class="dialogList">' +
+      (discovered.length
+        ? discovered
+            .map((srv, idx) => {
+              const inHub = hubNames.has(srv.name);
+              return (
+                '<div class="mcpRowCard"><div class="mcpRowInfo"><div class="mcpRowHead"><b>' +
+                esc(srv.name) +
+                '</b><span class="mcpSourceTag">' +
+                esc(srv.source + " · " + srv.transport) +
+                '</span></div><span class="mcpRowCmd ellipsis">' +
+                esc(cmdSummary(srv)) +
+                '</span></div><div class="mcpRowActions">' +
+                (inHub
+                  ? '<span class="mcpSourceTag">' + esc(t("mcpImported")) + "</span>"
+                  : button("importMcp", t("mcpImport"), "download", String(idx), "secondaryBtn")) +
+                "</div></div>"
+              );
+            })
+            .join("")
+        : '<div class="catalogEmpty">' + esc(t("mcpNoneDiscovered")) + "</div>") +
+      '</div><div class="actions">' +
+      button("addMcp", t("mcpAdd"), "add", "", "primary") +
+      button("refreshMcp", t("refresh"), "refresh", "", "secondaryBtn") +
+      "</div>",
+  );
+  dialog.dataset.live = "mcp";
+}
+
+function editMcpForm(name = "") {
+  const existing = (name && S?.mcp_hub?.[name]) || {
+    name: "",
+    transport: "stdio",
+    command: "",
+    args: [],
+    url: "",
+    enabled: true,
+  };
+  modal(
+    name ? t("mcpEdit") : t("mcpAdd"),
+    '<div class="field"><label for="mcpName">' +
+      esc(t("mcpName")) +
+      '</label><input id="mcpName" placeholder="' +
+      esc(t("mcpNamePlaceholder")) +
+      '"' +
+      (name ? " readonly" : "") +
+      "></div>" +
+      '<div class="field"><label for="mcpTransport">' +
+      esc(t("mcpTransport")) +
+      '</label><select id="mcpTransport"><option value="stdio">stdio</option><option value="http">http</option></select></div>' +
+      '<div id="mcpStdioFields"><div class="field"><label for="mcpCommand">' +
+      esc(t("mcpCommand")) +
+      '</label><input id="mcpCommand" placeholder="' +
+      esc(t("mcpCommandPlaceholder")) +
+      '"></div><div class="field"><label for="mcpArgs">' +
+      esc(t("mcpArgs")) +
+      '</label><textarea id="mcpArgs" rows="2" placeholder="' +
+      esc(t("mcpArgsPlaceholder")) +
+      '"></textarea></div></div>' +
+      '<div id="mcpHttpFields" class="hidden"><div class="field"><label for="mcpUrl">' +
+      esc(t("mcpUrl")) +
+      '</label><input id="mcpUrl" placeholder="' +
+      esc(t("mcpUrlPlaceholder")) +
+      '"></div></div>' +
+      '<div class="actions">' +
+      button("saveMcp", t("save"), "check", "", "primary") +
+      button("mcp", t("navMcp"), "arrow_back", "", "secondaryBtn") +
+      "</div>",
+  );
+  $("#mcpName").value = existing.name || "";
+  $("#mcpTransport").value = existing.transport === "http" ? "http" : "stdio";
+  $("#mcpCommand").value = existing.command || "";
+  $("#mcpArgs").value = (existing.args || []).join("\n");
+  $("#mcpUrl").value = existing.url || "";
+  const syncTransport = () => {
+    const isHttp = $("#mcpTransport").value === "http";
+    $("#mcpStdioFields").classList.toggle("hidden", isHttp);
+    $("#mcpHttpFields").classList.toggle("hidden", !isHttp);
+  };
+  $("#mcpTransport").onchange = syncTransport;
+  syncTransport();
 }
 
 function quotas() {
@@ -1536,6 +1785,10 @@ async function act(cmd, val = "") {
         enabled: $("#enabled")?.checked ?? true,
         can_write: $("#canWrite")?.checked ?? false,
         allow_mcp: $("#allowMcp")?.checked ?? false,
+        mcp_servers: Array.from(
+          document.querySelectorAll("#mcpPicker .mcpChoice:checked"),
+          (el) => el.value,
+        ),
         allow_network: $("#allowNetwork")?.checked ?? false,
         expertise: $("#expertise")?.value ?? "",
         instructions: $("#instructions")?.value ?? "",
@@ -1551,6 +1804,61 @@ async function act(cmd, val = "") {
       break;
     case "providers":
       quotas();
+      break;
+    case "mcp":
+      mcpHub();
+      break;
+    case "addMcp":
+      editMcpForm("");
+      break;
+    case "editMcp":
+      editMcpForm(val);
+      break;
+    case "saveMcp":
+      {
+        const rawArgs = ($("#mcpArgs")?.value || "").trim();
+        const args = rawArgs
+          ? rawArgs
+              .split(/\r?\n/)
+              .map((line) => line.trim())
+              .filter(Boolean)
+          : [];
+        await rpc("save_mcp", {
+          name: $("#mcpName").value,
+          transport: $("#mcpTransport").value,
+          command: $("#mcpCommand").value,
+          args,
+          url: $("#mcpUrl").value,
+          enabled: true,
+        });
+        await render();
+        mcpHub();
+      }
+      break;
+    case "deleteMcp":
+      await rpc("delete_mcp", val);
+      await render();
+      mcpHub();
+      break;
+    case "importMcp":
+      {
+        const srv = (S?.discovered_mcp || [])[Number(val)];
+        if (srv) {
+          await rpc("save_mcp", {
+            name: srv.name,
+            transport: srv.transport,
+            command: srv.command,
+            args: srv.args || [],
+            url: srv.url || "",
+            enabled: true,
+          });
+          await render();
+          mcpHub();
+        }
+      }
+      break;
+    case "refreshMcp":
+      await rpc("refresh_mcp");
       break;
     case "login":
       await rpc("login", val);
@@ -1737,7 +2045,11 @@ document.onkeydown = (e) => {
 
 function handleBridgeEvent(msg) {
   if (msg === "state") {
-    render().catch((e) => tell(e.message));
+    render()
+      .then(() => {
+        if (isModalOpen() && dialog.dataset.live === "mcp") mcpHub();
+      })
+      .catch((e) => tell(e.message));
     return;
   }
   const r = JSON.parse(msg),

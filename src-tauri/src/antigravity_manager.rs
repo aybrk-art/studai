@@ -182,6 +182,8 @@ where
                 allowed_mcp: Some(&allowed),
                 workspace_dir: None,
                 policy: mgr_policy,
+                mcp_hub: None,
+                discovered_mcp: None,
             },
         );
         stop.store(true, Ordering::Relaxed);

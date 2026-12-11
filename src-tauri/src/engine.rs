@@ -2,6 +2,10 @@
 
 use crate::account_status::require_plan;
 use crate::antigravity_manager::manage;
+use crate::mcp_hub::{
+    antigravity_extra_mcp_config_json, claude_mcp_config_json, codex_scoped_mcp_args,
+    is_valid_mcp_name, McpServer,
+};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -85,6 +89,8 @@ pub struct Agent {
     pub instructions: String,
     #[serde(default)]
     pub effort: String,
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -104,6 +110,7 @@ impl Agent {
             expertise: String::new(),
             instructions: String::new(),
             effort: String::new(),
+            mcp_servers: Vec::new(),
         }
     }
 
@@ -128,6 +135,16 @@ impl Agent {
     pub fn with_effort(mut self, effort: impl Into<String>) -> Self {
         let raw = effort.into();
         self.effort = normalize_effort(&raw).ok().flatten().unwrap_or("").to_string();
+        self
+    }
+
+    pub fn with_mcp_servers(mut self, servers: Vec<String>) -> Self {
+        let mut seen = HashSet::new();
+        self.mcp_servers = servers
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| is_valid_mcp_name(s) && seen.insert(s.clone()))
+            .collect();
         self
     }
 }
@@ -359,15 +376,23 @@ pub fn arguments_with_policy(agent: &Agent, policy: ExecutionPolicy) -> Result<V
             if let Some(eff) = effort {
                 a.extend(["--effort".into(), eff.into()]);
             }
-            let mut allowed_tools: Vec<&str> = Vec::new();
+            let mut allowed_tools: Vec<String> = Vec::new();
             if policy.allow_write {
-                allowed_tools.extend(["Read", "Edit", "Write", "Glob", "Grep", "Bash"]);
+                allowed_tools.extend(["Read", "Edit", "Write", "Glob", "Grep", "Bash"].map(String::from));
             }
             if policy.allow_network {
-                allowed_tools.extend(["WebFetch", "WebSearch"]);
+                allowed_tools.extend(["WebFetch", "WebSearch"].map(String::from));
             }
             if policy.allow_mcp {
-                allowed_tools.push("mcp__*");
+                if agent.mcp_servers.is_empty() {
+                    allowed_tools.push("mcp__*".to_string());
+                } else {
+                    for srv in &agent.mcp_servers {
+                        if is_valid_mcp_name(srv) {
+                            allowed_tools.push(format!("mcp__{srv}__*"));
+                        }
+                    }
+                }
             }
             if allowed_tools.is_empty() {
                 a.extend(["--tools".into(), "".into()]);
@@ -506,6 +531,14 @@ pub fn provider_env(provider: &str) -> HashMap<String, String> {
 }
 
 pub fn agy_settings(allowed_mcp: Option<&str>, policy: ExecutionPolicy) -> Value {
+    agy_settings_with_servers(allowed_mcp, policy, &[])
+}
+
+pub fn agy_settings_with_servers(
+    allowed_mcp: Option<&str>,
+    policy: ExecutionPolicy,
+    scoped_mcp_servers: &[String],
+) -> Value {
     if let Some(scoped_mcp) = allowed_mcp {
         return json!({
             "modelProvider": "",
@@ -517,22 +550,30 @@ pub fn agy_settings(allowed_mcp: Option<&str>, policy: ExecutionPolicy) -> Value
             }
         });
     }
-    let mut allow: Vec<&str> = Vec::new();
-    let mut deny: Vec<&str> = Vec::new();
+    let mut allow: Vec<String> = Vec::new();
+    let mut deny: Vec<String> = Vec::new();
     if policy.allow_write {
-        allow.extend(["command(*)", "read_file(*)", "write_file(*)"]);
+        allow.extend(["command(*)", "read_file(*)", "write_file(*)"].map(String::from));
     } else {
-        deny.extend(["command(*)", "read_file(*)", "write_file(*)"]);
+        deny.extend(["command(*)", "read_file(*)", "write_file(*)"].map(String::from));
     }
     if policy.allow_network {
-        allow.extend(["read_url(*)", "execute_url(*)"]);
+        allow.extend(["read_url(*)", "execute_url(*)"].map(String::from));
     } else {
-        deny.extend(["read_url(*)", "execute_url(*)"]);
+        deny.extend(["read_url(*)", "execute_url(*)"].map(String::from));
     }
     if policy.allow_mcp {
-        allow.push("mcp(*)");
+        if scoped_mcp_servers.is_empty() {
+            allow.push("mcp(*)".to_string());
+        } else {
+            for srv in scoped_mcp_servers {
+                if is_valid_mcp_name(srv) {
+                    allow.push(format!("mcp({srv}/*)"));
+                }
+            }
+        }
     } else {
-        deny.push("mcp(*)");
+        deny.push("mcp(*)".to_string());
     }
     json!({
         "modelProvider": "",
@@ -637,6 +678,8 @@ pub struct InvokeOptions<'a> {
     pub allowed_mcp: Option<&'a str>,
     pub workspace_dir: Option<&'a Path>,
     pub policy: ExecutionPolicy,
+    pub mcp_hub: Option<&'a BTreeMap<String, McpServer>>,
+    pub discovered_mcp: Option<&'a [McpServer]>,
 }
 
 impl<'a> Default for InvokeOptions<'a> {
@@ -646,6 +689,22 @@ impl<'a> Default for InvokeOptions<'a> {
             allowed_mcp: None,
             workspace_dir: None,
             policy: ExecutionPolicy::default(),
+            mcp_hub: None,
+            discovered_mcp: None,
+        }
+    }
+}
+
+struct ScopedFileGuard {
+    file: PathBuf,
+    created_dir: Option<PathBuf>,
+}
+
+impl Drop for ScopedFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.file);
+        if let Some(ref dir) = self.created_dir {
+            let _ = fs::remove_dir(dir);
         }
     }
 }
@@ -691,19 +750,82 @@ pub fn invoke(agent: &Agent, prompt: &str, options: InvokeOptions<'_>) -> Result
         prep(cwd)?;
     }
 
+    let empty_hub = BTreeMap::new();
+    let hub = options.mcp_hub.unwrap_or(&empty_hub);
+    let discovered = options.discovered_mcp.unwrap_or(&[]);
+    let mut _scoped_guard: Option<ScopedFileGuard> = None;
+
     match agent.provider.as_str() {
         "Codex" => {
+            if effective.allow_mcp && !agent.mcp_servers.is_empty() {
+                let codex_disc: Vec<McpServer> = discovered
+                    .iter()
+                    .filter(|s| s.source == "Codex")
+                    .cloned()
+                    .collect();
+                let (ignore_user_cfg, extra_cfg) =
+                    codex_scoped_mcp_args(&agent.mcp_servers, hub, &codex_disc);
+                if let Some(exec_idx) = args.iter().position(|a| a == "exec") {
+                    for (offset, item) in extra_cfg.into_iter().enumerate() {
+                        args.insert(exec_idx + offset, item);
+                    }
+                }
+                if ignore_user_cfg && !args.iter().any(|a| a == "--ignore-user-config") {
+                    let insert_at = args.len().saturating_sub(1);
+                    args.insert(insert_at, "--ignore-user-config".to_string());
+                }
+            }
             let insert_at = args.len().saturating_sub(1);
             args.insert(insert_at, "--output-last-message".to_string());
             args.insert(insert_at + 1, final_message.to_string_lossy().into_owned());
         }
         "Antigravity" => {
+            if effective.allow_mcp && !agent.mcp_servers.is_empty() && options.allowed_mcp.is_none() {
+                let agy_disc: Vec<McpServer> = discovered
+                    .iter()
+                    .filter(|s| s.source == "Antigravity")
+                    .cloned()
+                    .collect();
+                if let Some(extra_cfg) = antigravity_extra_mcp_config_json(&agent.mcp_servers, hub, &agy_disc) {
+                    let agents_dir = cwd.join(".agents");
+                    let cfg_file = agents_dir.join("mcp_config.json");
+                    if !cfg_file.exists() {
+                        let created_dir = if !agents_dir.exists() {
+                            fs::create_dir_all(&agents_dir).ok().map(|_| agents_dir.clone())
+                        } else {
+                            None
+                        };
+                        if fs::write(&cfg_file, extra_cfg.to_string()).is_ok() {
+                            _scoped_guard = Some(ScopedFileGuard {
+                                file: cfg_file,
+                                created_dir,
+                            });
+                        }
+                    }
+                }
+            }
             args.push("--settings".to_string());
-            args.push(agy_settings(options.allowed_mcp, effective).to_string());
+            args.push(
+                agy_settings_with_servers(options.allowed_mcp, effective, &agent.mcp_servers)
+                    .to_string(),
+            );
         }
         "Claude Code" => {
             if !effective.allow_mcp {
-                args.push("--safe-mode".to_string());
+                // Strictly block MCP servers via empty --strict-mcp-config instead of --safe-mode
+                // so user skills and CLAUDE.md remain unaffected.
+                let empty_cfg = tmp.path().join("claude-empty-mcp.json");
+                let _ = fs::write(&empty_cfg, r#"{"mcpServers":{}}"#);
+                args.push("--mcp-config".to_string());
+                args.push(empty_cfg.to_string_lossy().into_owned());
+                args.push("--strict-mcp-config".to_string());
+            } else if !agent.mcp_servers.is_empty() {
+                let scoped_cfg = tmp.path().join("claude-scoped-mcp.json");
+                let body = claude_mcp_config_json(&agent.mcp_servers, hub, discovered);
+                let _ = fs::write(&scoped_cfg, body.to_string());
+                args.push("--mcp-config".to_string());
+                args.push(scoped_cfg.to_string_lossy().into_owned());
+                args.push("--strict-mcp-config".to_string());
             }
         }
         _ => {}
@@ -1018,6 +1140,9 @@ where
             if !agent.expertise.trim().is_empty() {
                 entry["expertise"] = Value::String(head_chars(agent.expertise.trim(), 240));
             }
+            if agent.allow_mcp && !agent.mcp_servers.is_empty() {
+                entry["mcp_servers"] = json!(agent.mcp_servers);
+            }
             entry
         })
         .collect();
@@ -1222,7 +1347,14 @@ where
                     caps.push("File edits and local command execution are disabled.".to_string());
                 }
                 if policy.allow_mcp {
-                    caps.push("You may use the user's configured MCP tools (e.g., Roblox Studio, Blender MCP).".to_string());
+                    if agent.mcp_servers.is_empty() {
+                        caps.push("You may use the user's configured MCP tools (e.g., Roblox Studio, Blender MCP).".to_string());
+                    } else {
+                        caps.push(format!(
+                            "You may use only these assigned MCP servers: {}.",
+                            agent.mcp_servers.join(", ")
+                        ));
+                    }
                 }
                 if policy.allow_network {
                     caps.push("You may use network/web research and package access if needed.".to_string());
@@ -1259,6 +1391,8 @@ where
                     allowed_mcp: None,
                     workspace_dir: if policy.allow_write { project_dir } else { None },
                     policy,
+                    mcp_hub: None,
+                    discovered_mcp: None,
                 };
 
                 let val = match call(agent, &worker_prompt, invoke_opts) {
@@ -1334,6 +1468,25 @@ mod tests {
         let allow_arr = agy_cfg["permissions"]["allow"].as_array().unwrap();
         assert!(allow_arr.iter().any(|v| v.as_str() == Some("mcp(*)")));
         assert!(allow_arr.iter().any(|v| v.as_str() == Some("read_url(*)")));
+
+        // Per-agent scoped MCP server restrictions for Claude Code and Antigravity.
+        let scoped_claude = arguments_with_policy(
+            &Agent::new("Claude Code", "opus", "", true)
+                .with_permissions(true, true, false)
+                .with_mcp_servers(vec!["blender".into(), "ropilot".into()]),
+            ExecutionPolicy { allow_write: true, allow_mcp: true, allow_network: false, effort_override: None },
+        )
+        .unwrap();
+        assert!(scoped_claude.iter().any(|s| s.contains("mcp__blender__*") && s.contains("mcp__ropilot__*")));
+        assert!(!scoped_claude.iter().any(|s| s.contains("mcp__*")));
+        let scoped_agy = agy_settings_with_servers(
+            None,
+            ExecutionPolicy { allow_write: true, allow_mcp: true, allow_network: false, effort_override: None },
+            &["blender".into()],
+        );
+        let scoped_allow = scoped_agy["permissions"]["allow"].as_array().unwrap();
+        assert!(scoped_allow.iter().any(|v| v.as_str() == Some("mcp(blender/*)")));
+        assert!(!scoped_allow.iter().any(|v| v.as_str() == Some("mcp(*)")));
 
         // Reasoning effort flags across all 3 official CLIs + per-turn override.
         let codex_high = arguments(&Agent::new("Codex", "", "", true).with_effort("high")).unwrap();

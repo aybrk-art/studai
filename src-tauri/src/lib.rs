@@ -3,6 +3,7 @@
 pub mod account_status;
 pub mod antigravity_manager;
 pub mod engine;
+pub mod mcp_hub;
 pub mod model_catalog;
 pub mod settings;
 
@@ -10,8 +11,12 @@ use account_status::{cli_version, require_plan, status_text};
 use chrono::Local;
 use engine::{
     arguments, executable, head_chars, home_dir, invoke, normalize_effort,
-    orchestrate_with_options, provider_env, run_command_timeout, Agent, HistoryMessage, TaskEvent,
-    CREATE_NEW_CONSOLE, PROVIDER_NAMES,
+    orchestrate_with_options, provider_env, run_command_timeout, Agent, HistoryMessage,
+    InvokeOptions, TaskEvent, CREATE_NEW_CONSOLE, PROVIDER_NAMES,
+};
+use mcp_hub::{
+    discover_all_cli_mcp_servers, is_valid_mcp_name, load_hub_servers, save_hub_servers,
+    validate_mcp_server, McpServer,
 };
 use model_catalog::{list_models, CLAUDE_ALIASES};
 use rusqlite::{params, Connection};
@@ -35,6 +40,8 @@ struct BridgeInner {
     database: PathBuf,
     busy: Option<String>,
     agents: BTreeMap<String, Agent>,
+    mcp_hub: BTreeMap<String, McpServer>,
+    discovered_mcp: Vec<McpServer>,
     provider_ready: BTreeMap<String, bool>,
     attachments: Vec<(String, String)>,
     chat: String,
@@ -50,11 +57,14 @@ impl BridgeInner {
         fs::create_dir_all(&directory).map_err(|e| format!("Veri klasörü oluşturulamadı: {e}"))?;
         let database = directory.join("workspace.sqlite3");
         let agents = load_agents().unwrap_or_else(|_| settings::default_agents());
+        let mcp_hub = load_hub_servers().unwrap_or_default();
 
         let mut bridge = Self {
             database,
             busy: None,
             agents,
+            mcp_hub,
+            discovered_mcp: Vec::new(),
             provider_ready: BTreeMap::new(),
             attachments: Vec::new(),
             chat: String::new(),
@@ -192,6 +202,8 @@ impl BridgeInner {
             "projects": projects,
             "project_memories": project_memories,
             "agents": self.agents,
+            "mcp_hub": self.mcp_hub,
+            "discovered_mcp": self.discovered_mcp,
             "providers": PROVIDER_NAMES,
             "provider_ready": self.provider_ready,
             "busy": self.busy,
@@ -220,6 +232,17 @@ fn spawn_provider_probe(app: AppHandle, state: Arc<AppState>) {
     }
 }
 
+fn spawn_mcp_discovery(app: AppHandle, state: Arc<AppState>) {
+    thread::spawn(move || {
+        let found = discover_all_cli_mcp_servers();
+        {
+            let mut guard = state.inner.lock().unwrap();
+            guard.discovered_mcp = found;
+        }
+        emit_changed(&app, "state");
+    });
+}
+
 fn handle_action(
     app: &AppHandle,
     window: &WebviewWindow,
@@ -242,7 +265,7 @@ fn handle_action(
                 )
             };
             let effort_override = normalize_effort(effort_raw)?;
-            let (chat, question, project_dir, project_memory, agents_snap, history) = {
+            let (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, history) = {
                 let mut guard = state.inner.lock().unwrap();
                 if guard.busy.is_some() || text.trim().is_empty() {
                     return Err("Mesaj boş veya bir görev çalışıyor.".to_string());
@@ -292,6 +315,8 @@ fn handle_action(
                 }
 
                 let agents_snap = guard.agents.clone();
+                let mcp_hub_snap = guard.mcp_hub.clone();
+                let discovered_mcp_snap = guard.discovered_mcp.clone();
                 let main_provider = agents_snap
                     .get("main")
                     .map(|a| a.provider.as_str())
@@ -335,7 +360,7 @@ fn handle_action(
                     "user",
                     &json!({"text": text, "context": question, "files": files}),
                 )?;
-                (chat, question, project_dir, project_memory, agents_snap, history)
+                (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, history)
             };
             emit_changed(app, "state");
 
@@ -357,7 +382,17 @@ fn handle_action(
                     project_memory.as_deref(),
                     effort_override,
                     &|msg| record_and_emit("log", Value::String(msg.to_string())),
-                    &|agent, prompt, opts| invoke(agent, prompt, opts),
+                    &|agent, prompt, opts| {
+                        invoke(
+                            agent,
+                            prompt,
+                            InvokeOptions {
+                                mcp_hub: Some(&mcp_hub_snap),
+                                discovered_mcp: Some(&discovered_mcp_snap),
+                                ..opts
+                            },
+                        )
+                    },
                     Some(&|ev: TaskEvent| {
                         let role = agents_snap
                             .get(&ev.agent_id)
@@ -600,13 +635,29 @@ fn handle_action(
                 };
                 let effort_raw = arg.get("effort").and_then(Value::as_str).unwrap_or("");
                 let effort = normalize_effort(effort_raw)?.unwrap_or("");
+                let mcp_servers: Vec<String> = if key != "main" {
+                    arg.get("mcp_servers")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| is_valid_mcp_name(s))
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 if role.is_empty() {
                     return Err("Rol adı gir.".to_string());
                 }
                 let agent = Agent::new(provider, model, role, enabled)
                     .with_permissions(can_write, allow_mcp, allow_network)
                     .with_profile(expertise, instructions)
-                    .with_effort(effort);
+                    .with_effort(effort)
+                    .with_mcp_servers(mcp_servers);
                 arguments(&agent)?;
                 updated.insert(key, agent);
             }
@@ -614,6 +665,67 @@ fn handle_action(
             guard.agents = updated;
             drop(guard);
             emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "save_mcp" => {
+            let name = arg.get("name").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let transport = arg.get("transport").and_then(Value::as_str).unwrap_or("stdio").to_string();
+            let command = arg.get("command").and_then(Value::as_str).unwrap_or("").to_string();
+            let args: Vec<String> = arg
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(String::from).collect())
+                .unwrap_or_default();
+            let url = arg.get("url").and_then(Value::as_str).unwrap_or("").to_string();
+            let enabled = arg.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+            let server = validate_mcp_server(&McpServer {
+                name,
+                transport,
+                command,
+                args,
+                url,
+                enabled,
+                source: "studai".to_string(),
+            })?;
+            let mut guard = state.inner.lock().unwrap();
+            let mut updated = guard.mcp_hub.clone();
+            updated.insert(server.name.clone(), server);
+            save_hub_servers(&updated)?;
+            guard.mcp_hub = updated;
+            drop(guard);
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "delete_mcp" => {
+            let name = arg.as_str().unwrap_or("").trim();
+            let mut guard = state.inner.lock().unwrap();
+            let mut updated = guard.mcp_hub.clone();
+            updated.remove(name);
+            save_hub_servers(&updated)?;
+            guard.mcp_hub = updated;
+            // Clean removed Hub server from agents unless still present in discovered CLI servers.
+            let still_discovered = guard.discovered_mcp.iter().any(|s| s.name == name);
+            if !still_discovered {
+                let mut agents_changed = false;
+                let mut agents_copy = guard.agents.clone();
+                for a in agents_copy.values_mut() {
+                    let before = a.mcp_servers.len();
+                    a.mcp_servers.retain(|s| s != name);
+                    if a.mcp_servers.len() != before {
+                        agents_changed = true;
+                    }
+                }
+                if agents_changed {
+                    let _ = save_agents(&agents_copy);
+                    guard.agents = agents_copy;
+                }
+            }
+            drop(guard);
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "refresh_mcp" => {
+            spawn_mcp_discovery(app.clone(), Arc::clone(state));
             Ok(Value::Null)
         }
         "models" | "quota" | "diff" => {
@@ -824,6 +936,7 @@ pub fn run() {
                 let _ = win.set_focus();
             }
             spawn_provider_probe(app.handle().clone(), Arc::clone(&probe_state));
+            spawn_mcp_discovery(app.handle().clone(), Arc::clone(&probe_state));
             Ok(())
         })
         .on_window_event(move |window, event| {

@@ -1,7 +1,7 @@
 //! Read v0.1 preferences and save agent settings atomically.
 
 use crate::engine::{default_agent_specs, default_role_name, home_dir, is_valid_agent_id, Agent, PROVIDER_NAMES};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
@@ -120,6 +120,17 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
             None => String::new(),
             _ => return Err("Ajanın düşünme seviyesi geçersiz.".to_string()),
         };
+        let mcp_servers: Vec<String> = match rec.get("mcp_servers") {
+            Some(Value::Array(arr)) if key != "main" => arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| crate::mcp_hub::is_valid_mcp_name(s))
+                .map(String::from)
+                .collect(),
+            Some(Value::Array(_)) | None => Vec::new(),
+            _ => return Err("Ajanın MCP sunucu listesi geçersiz.".to_string()),
+        };
 
         if !PROVIDER_NAMES.contains(&provider.as_str()) {
             return Err("Ajanın sağlayıcısı, modeli veya rolü geçersiz.".to_string());
@@ -133,7 +144,8 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
             Agent::new(provider, model, role, key == "main" || enabled)
                 .with_permissions(can_write, allow_mcp, allow_network)
                 .with_profile(expertise, instructions)
-                .with_effort(effort),
+                .with_effort(effort)
+                .with_mcp_servers(mcp_servers),
         );
     }
 
@@ -148,8 +160,17 @@ pub fn save_agents(agents: &BTreeMap<String, Agent>) -> Result<(), String> {
 pub fn save_agents_to(agents: &BTreeMap<String, Agent>, path: &Path) -> Result<(), String> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent).map_err(|e| format!("Ayar klasörü oluşturulamadı: {e}"))?;
+    let mut root = fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    root.insert(
+        "agents".to_string(),
+        serde_json::to_value(agents).map_err(|e| format!("Ayarlar serileştirilemedi: {e}"))?,
+    );
     let mut temp = NamedTempFile::new_in(parent).map_err(|e| format!("Geçici ayar dosyası açılamadı: {e}"))?;
-    let body = serde_json::to_string_pretty(&json!({"agents": agents}))
+    let body = serde_json::to_string_pretty(&Value::Object(root))
         .map_err(|e| format!("Ayarlar serileştirilemedi: {e}"))?;
     temp.write_all(body.as_bytes())
         .and_then(|_| temp.write_all(b"\n"))
