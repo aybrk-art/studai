@@ -209,6 +209,17 @@ const I18N = {
     skillAssignEmpty:
       "Henüz skill yok. Sol menüdeki Skill Kütüphanesi'nden oluşturabilir veya .md dosyası aktarabilirsin.",
     skillTag: "Skill",
+    pendingReviews: "Bekleyen İzole Değişiklikler (Worktree / Snapshot)",
+    noPendingReviews: "Onay bekleyen izole ajan değişikliği yok.",
+    workspaceGitDiff: "Çalışma Alanı Git Diff",
+    approveAll: "Tümünü Onayla",
+    rollbackAll: "Tümünü Geri Al",
+    applyFile: "Onayla",
+    rollbackFile: "Geri Al",
+    overlapWarn: "Çakışma",
+    kindWorktree: "Git Worktree (İzole)",
+    kindSnapshot: "Snapshot (Yedekli)",
+    showDiff: "Diff önizlemesi",
     toggleThemeBtn: "Açık / koyu tema değiştir",
     langLabel: "Arayüz dili",
     langTr: "Türkçe",
@@ -393,6 +404,17 @@ const I18N = {
     skillAssignEmpty:
       "No skills yet. Create or import a SKILL.md from the Skills sidebar item.",
     skillTag: "Skill",
+    pendingReviews: "Pending Isolated Changes (Worktree / Snapshot)",
+    noPendingReviews: "No isolated agent changes waiting for review.",
+    workspaceGitDiff: "Workspace Git Diff",
+    approveAll: "Approve all",
+    rollbackAll: "Rollback all",
+    applyFile: "Apply",
+    rollbackFile: "Rollback",
+    overlapWarn: "Overlap",
+    kindWorktree: "Git Worktree (Isolated)",
+    kindSnapshot: "Snapshot (Backup)",
+    showDiff: "Diff preview",
     toggleThemeBtn: "Toggle light / dark theme",
     langLabel: "Interface language",
     langTr: "Türkçe",
@@ -777,6 +799,7 @@ async function render() {
 
   const mcpCount = allMcpNames().size;
   const skillCount = (S.skills || []).length;
+  const pendingCount = (S.pending_changes || []).length;
   $("nav").innerHTML = navItems()
     .map(([k, v, i]) => {
       let badge = "";
@@ -787,6 +810,8 @@ async function render() {
         badge = '<span class="navBadge">' + mcpCount + "</span>";
       else if (k === "skills" && skillCount > 0)
         badge = '<span class="navBadge">' + skillCount + "</span>";
+      else if (k === "diff" && pendingCount > 0)
+        badge = '<span class="navBadge">' + pendingCount + "</span>";
       else if (k === "providers")
         badge =
           '<span class="navDot' +
@@ -1864,6 +1889,86 @@ function editSkillForm(id = "") {
   $("#skillBody").value = existing.body || "";
 }
 
+function diffReview() {
+  const pending = S?.pending_changes || [];
+  const overlaps = new Set(S?.overlapping_files || []);
+  const statusLetter = { added: "A", modified: "M", deleted: "D" };
+
+  const pendingHtml = pending.length
+    ? pending
+        .map((ch) => {
+          const kindBadge =
+            ch.kind === "worktree" ? t("kindWorktree") : t("kindSnapshot");
+          const filesHtml = (ch.files || [])
+            .map((f) => {
+              const pair = JSON.stringify({ id: ch.id, file: f.path });
+              const badgeCls = statusLetter[f.status] ? f.status : "modified";
+              const overlapTag = overlaps.has(f.path)
+                ? '<span class="fileBadge conflict">' + esc(t("overlapWarn")) + "</span>"
+                : "";
+              return (
+                '<div class="changeFileRow"><span class="fileBadge ' +
+                badgeCls +
+                '">' +
+                esc(statusLetter[f.status] || "M") +
+                '</span><span class="mcpRowCmd ellipsis" style="flex:1">' +
+                esc(f.path) +
+                "</span>" +
+                overlapTag +
+                button("applyFile", t("applyFile"), "check", pair, "secondaryBtn") +
+                button("rollbackFile", t("rollbackFile"), "undo", pair, "danger") +
+                "</div>"
+              );
+            })
+            .join("");
+          return (
+            '<div class="changeCard"><div class="row"><div class="mcpRowHead"><b>' +
+            esc(ch.role) +
+            '</b><span class="mcpSourceTag">' +
+            esc(kindBadge + " · " + basename(ch.project_dir)) +
+            '</span></div><div class="mcpRowActions">' +
+            button("applyChange", t("approveAll"), "check", ch.id, "primary") +
+            button("rollbackChange", t("rollbackAll"), "undo", ch.id, "danger") +
+            "</div></div><div>" +
+            filesHtml +
+            "</div>" +
+            (ch.diff
+              ? '<details class="changeDiffBox"><summary class="mcpRowCmd" style="cursor:pointer">' +
+                esc(t("showDiff")) +
+                "</summary><pre>" +
+                esc(ch.diff) +
+                "</pre></details>"
+              : "") +
+            "</div>"
+          );
+        })
+        .join("")
+    : '<div class="catalogEmpty">' + esc(t("noPendingReviews")) + "</div>";
+
+  modal(
+    t("navDiff"),
+    '<div class="mcpSectionTitle">' +
+      esc(t("pendingReviews")) +
+      '</div><div class="dialogList">' +
+      pendingHtml +
+      '</div><div class="mcpSectionTitle">' +
+      esc(t("workspaceGitDiff")) +
+      '</div><pre id="diff">' +
+      esc(t("querying")) +
+      "</pre>",
+  );
+  dialog.dataset.live = "diff";
+
+  const node = $("#diff");
+  job("diff", project())
+    .then((res) => {
+      if ($("#diff") === node) node.textContent = res;
+    })
+    .catch((e) => {
+      if ($("#diff") === node) node.textContent = e.message;
+    });
+}
+
 function quotas() {
   const installedMap = S?.provider_installed || {};
   modal(
@@ -2204,16 +2309,32 @@ async function act(cmd, val = "") {
       await rpc("detach", Number(val));
       break;
     case "diff":
-      modal(t("navDiff"), "<pre id='diff'>" + esc(t("querying")) + "</pre>");
+      diffReview();
+      break;
+    case "applyChange":
+      await rpc("apply_change", { id: val, file: null });
+      await render();
+      diffReview();
+      break;
+    case "rollbackChange":
+      await rpc("rollback_change", { id: val, file: null });
+      await render();
+      diffReview();
+      break;
+    case "applyFile":
       {
-        const node = $("#diff");
-        job("diff", project())
-          .then((res) => {
-            if ($("#diff") === node) node.textContent = res;
-          })
-          .catch((e) => {
-            if ($("#diff") === node) node.textContent = e.message;
-          });
+        const p = JSON.parse(val);
+        await rpc("apply_change", p);
+        await render();
+        diffReview();
+      }
+      break;
+    case "rollbackFile":
+      {
+        const p = JSON.parse(val);
+        await rpc("rollback_change", p);
+        await render();
+        diffReview();
       }
       break;
     case "settings":
@@ -2387,6 +2508,7 @@ function handleBridgeEvent(msg) {
       .then(() => {
         if (isModalOpen() && dialog.dataset.live === "mcp") mcpHub();
         if (isModalOpen() && dialog.dataset.live === "skills") skillsHub();
+        if (isModalOpen() && dialog.dataset.live === "diff") diffReview();
       })
       .catch((e) => tell(e.message));
     return;

@@ -1203,6 +1203,56 @@ textarea:focus-visible {
   color: var(--muted);
   flex: none;
 }
+.changeCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.changeFileRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  border-top: 1px solid var(--line-soft);
+}
+.fileBadge {
+  font:
+    700 10px/14px "Mono",
+    monospace;
+  padding: 1px 5px;
+  border-radius: 4px;
+  flex: none;
+}
+.fileBadge.added {
+  background: color-mix(in srgb, var(--green) 18%, transparent);
+  color: var(--green);
+}
+.fileBadge.modified {
+  background: var(--blue-bg);
+  color: var(--blue);
+}
+.fileBadge.deleted {
+  background: var(--red-bg);
+  color: var(--on-red-bg);
+}
+.fileBadge.conflict {
+  background: var(--red-bg);
+  color: var(--on-red-bg);
+}
+.changeDiffBox pre {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--lowest);
+  border: 1px solid var(--line-soft);
+  max-height: 220px;
+  overflow: auto;
+  font-size: 11px;
+}
 
 /* Right Sidebar (Live Agent Activity) */
 #right {

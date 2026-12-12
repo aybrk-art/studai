@@ -7,6 +7,7 @@ pub mod mcp_hub;
 pub mod model_catalog;
 pub mod settings;
 pub mod skills_hub;
+pub mod workspace_isolation;
 
 use account_status::{cli_version, require_plan, status_text};
 use chrono::Local;
@@ -22,6 +23,10 @@ use mcp_hub::{
 use skills_hub::{
     delete_studai_skill, discover_skills, is_valid_skill_id, parse_skill_md, save_studai_skill,
     slugify_skill_id, SkillInfo,
+};
+use workspace_isolation::{
+    apply_pending_change, begin_isolation, detect_overlapping_files, finish_isolation,
+    rollback_pending_change, PendingChange,
 };
 use model_catalog::{list_models, CLAUDE_ALIASES};
 use rusqlite::{params, Connection};
@@ -43,6 +48,7 @@ use uuid::Uuid;
 use std::os::windows::process::CommandExt;
 
 struct BridgeInner {
+    data_dir: PathBuf,
     database: PathBuf,
     busy: Option<String>,
     cancel_flag: Option<Arc<AtomicBool>>,
@@ -50,6 +56,7 @@ struct BridgeInner {
     mcp_hub: BTreeMap<String, McpServer>,
     discovered_mcp: Vec<McpServer>,
     skills: Vec<SkillInfo>,
+    pending_changes: Vec<PendingChange>,
     provider_ready: BTreeMap<String, bool>,
     attachments: Vec<(String, String)>,
     chat: String,
@@ -68,6 +75,7 @@ impl BridgeInner {
         let mcp_hub = load_hub_servers().unwrap_or_default();
 
         let mut bridge = Self {
+            data_dir: directory,
             database,
             busy: None,
             cancel_flag: None,
@@ -75,6 +83,7 @@ impl BridgeInner {
             mcp_hub,
             discovered_mcp: Vec::new(),
             skills: Vec::new(),
+            pending_changes: Vec::new(),
             provider_ready: BTreeMap::new(),
             attachments: Vec::new(),
             chat: String::new(),
@@ -228,6 +237,10 @@ impl BridgeInner {
             .map(|&p| (p, executable(p).is_ok()))
             .collect();
 
+        let overlapping_files: Vec<String> = detect_overlapping_files(&self.pending_changes)
+            .into_iter()
+            .collect();
+
         Ok(json!({
             "chat": self.chat,
             "chats": chats,
@@ -238,6 +251,8 @@ impl BridgeInner {
             "mcp_hub": self.mcp_hub,
             "discovered_mcp": self.discovered_mcp,
             "skills": self.skills,
+            "pending_changes": self.pending_changes,
+            "overlapping_files": overlapping_files,
             "providers": PROVIDER_NAMES,
             "provider_installed": provider_installed,
             "provider_ready": self.provider_ready,
@@ -447,7 +462,7 @@ fn handle_action(
                 )
             };
             let effort_override = normalize_effort(effort_raw)?;
-            let (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, history, cancel_flag) = {
+            let (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, data_dir_snap, history, cancel_flag) = {
                 let mut guard = state.inner.lock().unwrap();
                 if guard.busy.is_some() || text.trim().is_empty() {
                     return Err("Mesaj boş veya bir görev çalışıyor.".to_string());
@@ -500,6 +515,7 @@ fn handle_action(
                 let mcp_hub_snap = guard.mcp_hub.clone();
                 let discovered_mcp_snap = guard.discovered_mcp.clone();
                 let skills_snap = discover_skills(project_dir.as_deref());
+                let data_dir_snap = guard.data_dir.clone();
                 guard.skills = skills_snap.clone();
                 let main_provider = agents_snap
                     .get("main")
@@ -546,7 +562,7 @@ fn handle_action(
                     "user",
                     &json!({"text": text, "context": question, "files": files}),
                 )?;
-                (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, history, cancel_flag)
+                (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, data_dir_snap, history, cancel_flag)
             };
             emit_changed(app, "state");
 
@@ -571,16 +587,71 @@ fn handle_action(
                     Some(cancel_flag.as_ref()),
                     &|msg| record_and_emit("log", Value::String(msg.to_string())),
                     &|agent, prompt, opts| {
-                        invoke(
+                        let iso_session = if opts.policy.allow_write {
+                            opts.workspace_dir.and_then(|dir| begin_isolation(dir, &data_dir_snap).ok())
+                        } else {
+                            None
+                        };
+                        let effective_dir = iso_session
+                            .as_ref()
+                            .map(|s| s.execution_dir())
+                            .or(opts.workspace_dir);
+                        let effective_prompt = if let (Some(ref sess), Some(orig_dir)) = (&iso_session, opts.workspace_dir) {
+                            if sess.kind_label() == "worktree" {
+                                let orig_s = orig_dir.to_string_lossy();
+                                let wt_s = sess.execution_dir().to_string_lossy();
+                                record_and_emit(
+                                    "log",
+                                    Value::String(format!("{} · İzole Git worktree açıldı", agent.role)),
+                                );
+                                prompt.replace(orig_s.as_ref(), wt_s.as_ref())
+                            } else {
+                                record_and_emit(
+                                    "log",
+                                    Value::String(format!("{} · Görev öncesi snapshot alındı", agent.role)),
+                                );
+                                prompt.to_string()
+                            }
+                        } else {
+                            prompt.to_string()
+                        };
+
+                        let invoke_res = invoke(
                             agent,
-                            prompt,
+                            &effective_prompt,
                             InvokeOptions {
+                                workspace_dir: effective_dir,
                                 mcp_hub: Some(&mcp_hub_snap),
                                 discovered_mcp: Some(&discovered_mcp_snap),
                                 cancel: Some(cancel_flag.as_ref()),
                                 ..opts
                             },
-                        )
+                        );
+
+                        if let Some(sess) = iso_session {
+                            let aid = agents_snap
+                                .iter()
+                                .find(|(_, a)| a.role == agent.role && a.provider == agent.provider)
+                                .map(|(k, _)| k.as_str())
+                                .unwrap_or("worker");
+                            if let Ok(Some(pending)) = finish_isolation(sess, &chat, aid, &agent.role) {
+                                let count = pending.files.len();
+                                let kind_txt = if pending.kind == "worktree" { "Git Worktree" } else { "Snapshot" };
+                                {
+                                    let mut guard = state_clone.inner.lock().unwrap();
+                                    guard.pending_changes.push(pending);
+                                }
+                                record_and_emit(
+                                    "log",
+                                    Value::String(format!(
+                                        "{} · {count} dosya değişikliği inceleme için hazır ({kind_txt})",
+                                        agent.role
+                                    )),
+                                );
+                            }
+                        }
+
+                        invoke_res
                     },
                     Some(&|ev: TaskEvent| {
                         let role = agents_snap
@@ -1037,6 +1108,30 @@ fn handle_action(
                 let mut guard = state.inner.lock().unwrap();
                 guard.refresh_skills_cache();
             }
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "apply_change" | "rollback_change" => {
+            let id = arg.get("id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            let only_file = arg
+                .get("file")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from);
+            let mut guard = state.inner.lock().unwrap();
+            let Some(pos) = guard.pending_changes.iter().position(|c| c.id == id) else {
+                return Err("Bekleyen değişiklik bulunamadı.".to_string());
+            };
+            let resolved = if action == "apply_change" {
+                apply_pending_change(&mut guard.pending_changes[pos], only_file.as_deref())?
+            } else {
+                rollback_pending_change(&mut guard.pending_changes[pos], only_file.as_deref())?
+            };
+            if resolved {
+                guard.pending_changes.remove(pos);
+            }
+            drop(guard);
             emit_changed(app, "state");
             Ok(Value::Null)
         }
