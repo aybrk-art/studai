@@ -220,6 +220,20 @@ const I18N = {
     kindWorktree: "Git Worktree (İzole)",
     kindSnapshot: "Snapshot (Yedekli)",
     showDiff: "Diff önizlemesi",
+    permApproval: "Onay",
+    requireApproval: "Çalıştırmadan önce insan onayı iste (Approval Gate)",
+    requireApprovalHint:
+      "Bu ajan çalışmadan önce komutu, izinleri ve çalışma alanını gösterir; sen Onayla demeden CLI başlatılmaz.",
+    approvalTitle: "İnsan onayı bekleniyor",
+    approveAction: "Onayla",
+    denyAction: "Reddet",
+    receiptsTitle: "İşlem Makbuzları (Denetim Kaydı)",
+    noReceiptsYet: "Henüz kaydedilmiş uzman işlem makbuzu yok.",
+    flowLogsTitle: "Görev & Günlük Akışı",
+    decisionAuto: "Otomatik",
+    decisionApproved: "Onaylandı",
+    decisionDenied: "Reddedildi",
+    secretsRedactedBadge: "Gizli anahtarlar otomatik maskelenir",
     toggleThemeBtn: "Açık / koyu tema değiştir",
     langLabel: "Arayüz dili",
     langTr: "Türkçe",
@@ -415,6 +429,20 @@ const I18N = {
     kindWorktree: "Git Worktree (Isolated)",
     kindSnapshot: "Snapshot (Backup)",
     showDiff: "Diff preview",
+    permApproval: "Gate",
+    requireApproval: "Require human approval before running (Approval Gate)",
+    requireApprovalHint:
+      "Shows the exact instruction, permissions, and workspace before starting this agent; CLI will not run until you click Approve.",
+    approvalTitle: "Human approval required",
+    approveAction: "Approve",
+    denyAction: "Deny",
+    receiptsTitle: "Execution Receipts (Audit Trail)",
+    noReceiptsYet: "No specialist execution receipts recorded yet.",
+    flowLogsTitle: "Task & Execution Log",
+    decisionAuto: "Auto",
+    decisionApproved: "Approved",
+    decisionDenied: "Denied",
+    secretsRedactedBadge: "Secrets auto-redacted",
     toggleThemeBtn: "Toggle light / dark theme",
     langLabel: "Interface language",
     langTr: "Türkçe",
@@ -610,6 +638,7 @@ function permTags(a) {
     }
   }
   if (a.allow_network) tags.push(t("permNet"));
+  if (a.require_approval) tags.push(t("permApproval"));
   const sks = Array.isArray(a.skills) ? a.skills : [];
   if (sks.length === 1) tags.push(t("skillTag") + "(" + sks[0] + ")");
   else if (sks.length > 1) tags.push(t("skillTag") + "(" + sks.length + ")");
@@ -1026,6 +1055,44 @@ async function render() {
     if (follow) feed.scrollTop = feed.scrollHeight;
   }
 
+  const approvals = Array.isArray(S.pending_approvals) ? S.pending_approvals : [];
+  const approvalBar = $("#approvalBar");
+  if (approvalBar) {
+    approvalBar.classList.toggle("hidden", approvals.length === 0);
+    approvalBar.innerHTML = approvals
+      .map(
+        (ap) =>
+          '<div class="approvalCard"><div class="approvalHead"><div class="approvalTitle">' +
+          ico("shield") +
+          "<span>" +
+          esc(t("approvalTitle")) +
+          " · " +
+          esc(ap.role) +
+          '</span><span class="approvalMeta">' +
+          esc(ap.provider + " · " + ap.model + " · " + ap.created_at) +
+          '</span></div><div class="approvalBtns">' +
+          button("approveGate", t("approveAction"), "check", ap.id, "primary") +
+          button("denyGate", t("denyAction"), "close", ap.id, "danger") +
+          '</div></div><div class="approvalPerms">' +
+          (ap.permissions || [])
+            .map((pm) => '<span class="permPill">' + esc(pm) + "</span>")
+            .join("") +
+          (ap.workspace
+            ? '<span class="approvalWs ellipsis" title="' +
+              esc(ap.workspace) +
+              '">' +
+              ico("folder") +
+              " " +
+              esc(basename(ap.workspace)) +
+              "</span>"
+            : "") +
+          '</div><pre class="approvalPrompt">' +
+          esc(ap.instruction || "") +
+          "</pre></div>",
+      )
+      .join("");
+  }
+
   $("#files").innerHTML = S.files
     .map((f, i) => button("detach", f + " ×", "attach_file", i))
     .join("");
@@ -1258,9 +1325,68 @@ async function render() {
 
 function flow() {
   const list = S.events.filter((x) => x[0] === "task" || x[0] === "log");
+  const receipts = Array.isArray(S.receipts) ? S.receipts : [];
+  const decLabel = (d) =>
+    d === "approved"
+      ? t("decisionApproved")
+      : d === "denied"
+        ? t("decisionDenied")
+        : t("decisionAuto");
+  const stLabel = (s) =>
+    s === "completed"
+      ? t("completed")
+      : s === "cancelled"
+        ? t("cancelled")
+        : s === "denied"
+          ? t("decisionDenied")
+          : t("failed");
+  const receiptCards = receipts.length
+    ? receipts
+        .map(
+          (r) =>
+            '<div class="card receiptCard"><div class="receiptHead"><div><b>' +
+            esc(r.role) +
+            '</b> <span class="receiptMeta">' +
+            esc(r.provider + " · " + r.model) +
+            '</span></div><div class="receiptBadges"><span class="receiptBadge dec-' +
+            esc(r.decision) +
+            '">' +
+            esc(decLabel(r.decision)) +
+            '</span><span class="receiptBadge st-' +
+            esc(r.status) +
+            '">' +
+            esc(stLabel(r.status)) +
+            '</span><small>' +
+            esc(r.stamp) +
+            '</small></div></div><div class="receiptPerms">' +
+            String(r.permissions || "")
+              .split(",")
+              .filter(Boolean)
+              .map((pm) => '<span class="permPill">' + esc(pm) + "</span>")
+              .join("") +
+            '</div><div class="receiptText"><strong>Prompt:</strong> ' +
+            esc(r.instruction) +
+            '</div><div class="receiptSummary">' +
+            esc(r.summary) +
+            "</div></div>",
+        )
+        .join("")
+    : '<div class="catalogEmpty">' + esc(t("noReceiptsYet")) + "</div>";
+
   modal(
     t("navWorkflow"),
     '<div class="dialogList">' +
+      '<div class="sectionHead"><span>' +
+      esc(t("receiptsTitle")) +
+      '</span><span class="redactBadge">' +
+      ico("verified_user") +
+      " " +
+      esc(t("secretsRedactedBadge")) +
+      "</span></div>" +
+      receiptCards +
+      '<div class="sectionHead" style="margin-top:8px"><span>' +
+      esc(t("flowLogsTitle")) +
+      "</span></div>" +
       (list
         .map(
           ([kind, v, ts]) =>
@@ -1473,6 +1599,12 @@ async function edit(id) {
           '<div class="checkHint">' +
           esc(t("canUseNetHint")) +
           "</div>" +
+          '<label class="checkRow"><input id="requireApproval" type="checkbox"> ' +
+          esc(t("requireApproval")) +
+          "</label>" +
+          '<div class="checkHint">' +
+          esc(t("requireApprovalHint")) +
+          "</div>" +
           "</div>"
         : "") +
       '<div class="actions">' +
@@ -1497,6 +1629,8 @@ async function edit(id) {
   if ($("#canWrite")) $("#canWrite").checked = Boolean(a.can_write);
   if ($("#allowMcp")) $("#allowMcp").checked = Boolean(a.allow_mcp);
   if ($("#allowNetwork")) $("#allowNetwork").checked = Boolean(a.allow_network);
+  if ($("#requireApproval"))
+    $("#requireApproval").checked = Boolean(a.require_approval);
   syncModelControls();
 
   const selectedMcpSet = new Set(Array.isArray(a.mcp_servers) ? a.mcp_servers : []);
@@ -2153,6 +2287,7 @@ async function act(cmd, val = "") {
           (el) => el.value,
         ),
         allow_network: $("#allowNetwork")?.checked ?? false,
+        require_approval: $("#requireApproval")?.checked ?? false,
         expertise: $("#expertise")?.value ?? "",
         instructions: $("#instructions")?.value ?? "",
       });
@@ -2379,6 +2514,12 @@ async function act(cmd, val = "") {
       break;
     case "cancel":
       await rpc("cancel");
+      break;
+    case "approveGate":
+      await rpc("approve", val);
+      break;
+    case "denyGate":
+      await rpc("deny", val);
       break;
     case "send":
       {

@@ -3,6 +3,7 @@
 pub mod account_status;
 pub mod antigravity_manager;
 pub mod engine;
+pub mod governance;
 pub mod mcp_hub;
 pub mod model_catalog;
 pub mod settings;
@@ -14,7 +15,11 @@ use chrono::Local;
 use engine::{
     arguments, executable, head_chars, home_dir, invoke, normalize_effort,
     orchestrate_with_options, provider_env, run_command_timeout, Agent, HistoryMessage,
-    InvokeOptions, TaskEvent, CREATE_NEW_CONSOLE, PROVIDER_NAMES,
+    InvokeOptions, TaskEvent, CANCELLED_MSG, CREATE_NEW_CONSOLE, PROVIDER_NAMES,
+};
+use governance::{
+    redact_secrets, summarize_for_receipt, ApprovalHub, ApprovalOutcome, ExecutionReceipt,
+    PendingApproval,
 };
 use mcp_hub::{
     discover_all_cli_mcp_servers, is_valid_mcp_name, load_hub_servers, save_hub_servers,
@@ -57,6 +62,7 @@ struct BridgeInner {
     discovered_mcp: Vec<McpServer>,
     skills: Vec<SkillInfo>,
     pending_changes: Vec<PendingChange>,
+    pending_approvals: Vec<PendingApproval>,
     provider_ready: BTreeMap<String, bool>,
     attachments: Vec<(String, String)>,
     chat: String,
@@ -65,6 +71,7 @@ struct BridgeInner {
 
 struct AppState {
     inner: Mutex<BridgeInner>,
+    approvals: ApprovalHub,
 }
 
 impl BridgeInner {
@@ -84,6 +91,7 @@ impl BridgeInner {
             discovered_mcp: Vec::new(),
             skills: Vec::new(),
             pending_changes: Vec::new(),
+            pending_approvals: Vec::new(),
             provider_ready: BTreeMap::new(),
             attachments: Vec::new(),
             chat: String::new(),
@@ -96,7 +104,8 @@ impl BridgeInner {
                 "CREATE TABLE IF NOT EXISTS project(path TEXT PRIMARY KEY);
                  CREATE TABLE IF NOT EXISTS project_memory(path TEXT PRIMARY KEY, content TEXT NOT NULL DEFAULT '', updated TEXT NOT NULL DEFAULT '');
                  CREATE TABLE IF NOT EXISTS chat(id TEXT PRIMARY KEY, title TEXT, project TEXT, created TEXT);
-                 CREATE TABLE IF NOT EXISTS event(id INTEGER PRIMARY KEY, chat TEXT, kind TEXT, body TEXT, stamp TEXT);",
+                 CREATE TABLE IF NOT EXISTS event(id INTEGER PRIMARY KEY, chat TEXT, kind TEXT, body TEXT, stamp TEXT);
+                 CREATE TABLE IF NOT EXISTS receipt(id TEXT PRIMARY KEY, chat TEXT NOT NULL, agent_id TEXT NOT NULL, role TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL, permissions TEXT NOT NULL, decision TEXT NOT NULL, status TEXT NOT NULL, instruction TEXT NOT NULL, summary TEXT NOT NULL, stamp TEXT NOT NULL);",
             )
             .map_err(|e| format!("Veritabanı başlatılamadı: {e}"))?;
             let existing: Option<String> = db
@@ -152,13 +161,37 @@ impl BridgeInner {
 
     fn record_event(&self, chat: &str, kind: &str, value: &Value) -> Result<(), String> {
         let now = Local::now().format("%Y-%m-%dT%H:%M:%S").to_string();
-        let body = serde_json::to_string(value).map_err(|e| e.to_string())?;
+        let sanitized = sanitize_event_value(kind, value);
+        let body = serde_json::to_string(&sanitized).map_err(|e| e.to_string())?;
         let db = self.open_db()?;
         db.execute(
             "INSERT INTO event(chat,kind,body,stamp) VALUES(?,?,?,?)",
             params![chat, kind, body, now],
         )
         .map_err(|e| format!("Olay kaydedilemedi: {e}"))?;
+        Ok(())
+    }
+
+    fn record_receipt(&self, r: &ExecutionReceipt) -> Result<(), String> {
+        let db = self.open_db()?;
+        db.execute(
+            "INSERT OR REPLACE INTO receipt(id,chat,agent_id,role,provider,model,permissions,decision,status,instruction,summary,stamp) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![
+                r.id,
+                r.chat,
+                r.agent_id,
+                r.role,
+                r.provider,
+                r.model,
+                r.permissions,
+                r.decision,
+                r.status,
+                redact_secrets(&r.instruction),
+                summarize_for_receipt(&r.summary),
+                r.stamp,
+            ],
+        )
+        .map_err(|e| format!("İşlem makbuzu kaydedilemedi: {e}"))?;
         Ok(())
     }
 
@@ -241,6 +274,31 @@ impl BridgeInner {
             .into_iter()
             .collect();
 
+        let receipts: Vec<ExecutionReceipt> = db
+            .prepare("SELECT id,chat,agent_id,role,provider,model,permissions,decision,status,instruction,summary,stamp FROM receipt ORDER BY rowid DESC LIMIT 40")
+            .ok()
+            .and_then(|mut s| {
+                s.query_map([], |row| {
+                    Ok(ExecutionReceipt {
+                        id: row.get(0)?,
+                        chat: row.get(1)?,
+                        agent_id: row.get(2)?,
+                        role: row.get(3)?,
+                        provider: row.get(4)?,
+                        model: row.get(5)?,
+                        permissions: row.get(6)?,
+                        decision: row.get(7)?,
+                        status: row.get(8)?,
+                        instruction: row.get(9)?,
+                        summary: row.get(10)?,
+                        stamp: row.get(11)?,
+                    })
+                })
+                .ok()
+                .map(|rows| rows.filter_map(Result::ok).collect())
+            })
+            .unwrap_or_default();
+
         Ok(json!({
             "chat": self.chat,
             "chats": chats,
@@ -252,6 +310,8 @@ impl BridgeInner {
             "discovered_mcp": self.discovered_mcp,
             "skills": self.skills,
             "pending_changes": self.pending_changes,
+            "pending_approvals": self.pending_approvals,
+            "receipts": receipts,
             "overlapping_files": overlapping_files,
             "providers": PROVIDER_NAMES,
             "provider_installed": provider_installed,
@@ -260,6 +320,28 @@ impl BridgeInner {
             "files": files,
             "system": format!("{os_name} {arch_name}"),
         }))
+    }
+}
+
+fn sanitize_json_strings(val: &Value) -> Value {
+    match val {
+        Value::String(s) => Value::String(redact_secrets(s)),
+        Value::Array(arr) => Value::Array(arr.iter().map(sanitize_json_strings).collect()),
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                out.insert(k.clone(), sanitize_json_strings(v));
+            }
+            Value::Object(out)
+        }
+        other => other.clone(),
+    }
+}
+
+fn sanitize_event_value(kind: &str, value: &Value) -> Value {
+    match kind {
+        "log" | "task" | "error" | "assistant" => sanitize_json_strings(value),
+        _ => value.clone(),
     }
 }
 
@@ -587,6 +669,135 @@ fn handle_action(
                     Some(cancel_flag.as_ref()),
                     &|msg| record_and_emit("log", Value::String(msg.to_string())),
                     &|agent, prompt, opts| {
+                        let aid = agents_snap
+                            .iter()
+                            .find(|(_, a)| {
+                                a.role == agent.role
+                                    && a.provider == agent.provider
+                                    && a.model == agent.model
+                            })
+                            .map(|(k, _)| k.as_str())
+                            .unwrap_or("worker");
+                        let is_specialist = aid != "main";
+
+                        let mut perms_vec: Vec<String> = Vec::new();
+                        if opts.policy.allow_write {
+                            perms_vec.push("write".to_string());
+                        }
+                        if opts.policy.allow_mcp {
+                            perms_vec.push("mcp".to_string());
+                        }
+                        if opts.policy.allow_network {
+                            perms_vec.push("network".to_string());
+                        }
+                        if perms_vec.is_empty() {
+                            perms_vec.push("read-only".to_string());
+                        }
+                        let perms_csv = perms_vec.join(",");
+                        let model_label = if agent.model.is_empty() {
+                            "default".to_string()
+                        } else {
+                            agent.model.clone()
+                        };
+                        let redacted_prompt = head_chars(&redact_secrets(prompt), 360);
+
+                        let mut decision_label = "auto".to_string();
+                        if is_specialist && agent.require_approval {
+                            let gate_id = Uuid::new_v4().simple().to_string();
+                            let slot = state_clone.approvals.register(&gate_id);
+                            let ws_str = opts
+                                .workspace_dir
+                                .map(|d| d.to_string_lossy().into_owned())
+                                .unwrap_or_default();
+                            let created_at = Local::now().format("%H:%M:%S").to_string();
+                            {
+                                let mut guard = state_clone.inner.lock().unwrap();
+                                guard.pending_approvals.push(PendingApproval {
+                                    id: gate_id.clone(),
+                                    chat_id: chat.clone(),
+                                    agent_id: aid.to_string(),
+                                    role: agent.role.clone(),
+                                    provider: agent.provider.clone(),
+                                    model: model_label.clone(),
+                                    permissions: perms_vec.clone(),
+                                    workspace: ws_str,
+                                    instruction: redacted_prompt.clone(),
+                                    created_at,
+                                });
+                            }
+                            record_and_emit(
+                                "log",
+                                Value::String(format!("{} · İnsan onayı bekleniyor…", agent.role)),
+                            );
+
+                            let decision = state_clone.approvals.wait_for(
+                                &gate_id,
+                                &slot,
+                                Some(cancel_flag.as_ref()),
+                            );
+                            {
+                                let mut guard = state_clone.inner.lock().unwrap();
+                                guard.pending_approvals.retain(|p| p.id != gate_id);
+                            }
+                            emit_changed(&app_clone, "state");
+
+                            match decision {
+                                ApprovalOutcome::Approved => {
+                                    decision_label = "approved".to_string();
+                                    record_and_emit(
+                                        "log",
+                                        Value::String(format!("{} · Kullanıcı onayı verildi", agent.role)),
+                                    );
+                                }
+                                ApprovalOutcome::Denied => {
+                                    let receipt = ExecutionReceipt {
+                                        id: Uuid::new_v4().simple().to_string(),
+                                        chat: chat.clone(),
+                                        agent_id: aid.to_string(),
+                                        role: agent.role.clone(),
+                                        provider: agent.provider.clone(),
+                                        model: model_label,
+                                        permissions: perms_csv,
+                                        decision: "denied".to_string(),
+                                        status: "denied".to_string(),
+                                        instruction: redacted_prompt,
+                                        summary: "User denied execution at approval gate.".to_string(),
+                                        stamp: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                                    };
+                                    {
+                                        let guard = state_clone.inner.lock().unwrap();
+                                        let _ = guard.record_receipt(&receipt);
+                                    }
+                                    record_and_emit(
+                                        "log",
+                                        Value::String(format!("{} · Kullanıcı tarafından reddedildi", agent.role)),
+                                    );
+                                    return Err("İşlem kullanıcı tarafından onaylanmadı.".to_string());
+                                }
+                                ApprovalOutcome::Cancelled => {
+                                    let receipt = ExecutionReceipt {
+                                        id: Uuid::new_v4().simple().to_string(),
+                                        chat: chat.clone(),
+                                        agent_id: aid.to_string(),
+                                        role: agent.role.clone(),
+                                        provider: agent.provider.clone(),
+                                        model: model_label,
+                                        permissions: perms_csv,
+                                        decision: "denied".to_string(),
+                                        status: "cancelled".to_string(),
+                                        instruction: redacted_prompt,
+                                        summary: "Cancelled while awaiting approval.".to_string(),
+                                        stamp: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                                    };
+                                    {
+                                        let guard = state_clone.inner.lock().unwrap();
+                                        let _ = guard.record_receipt(&receipt);
+                                    }
+                                    return Err(CANCELLED_MSG.to_string());
+                                }
+                            }
+                        }
+
                         let iso_session = if opts.policy.allow_write {
                             opts.workspace_dir.and_then(|dir| begin_isolation(dir, &data_dir_snap).ok())
                         } else {
@@ -629,11 +840,6 @@ fn handle_action(
                         );
 
                         if let Some(sess) = iso_session {
-                            let aid = agents_snap
-                                .iter()
-                                .find(|(_, a)| a.role == agent.role && a.provider == agent.provider)
-                                .map(|(k, _)| k.as_str())
-                                .unwrap_or("worker");
                             if let Ok(Some(pending)) = finish_isolation(sess, &chat, aid, &agent.role) {
                                 let count = pending.files.len();
                                 let kind_txt = if pending.kind == "worktree" { "Git Worktree" } else { "Snapshot" };
@@ -649,6 +855,33 @@ fn handle_action(
                                     )),
                                 );
                             }
+                        }
+
+                        if is_specialist {
+                            let (status_str, summary_raw) = match &invoke_res {
+                                Ok(out) => ("completed", out.as_str()),
+                                Err(err) if err == CANCELLED_MSG => ("cancelled", err.as_str()),
+                                Err(err) => ("failed", err.as_str()),
+                            };
+                            let receipt = ExecutionReceipt {
+                                id: Uuid::new_v4().simple().to_string(),
+                                chat: chat.clone(),
+                                agent_id: aid.to_string(),
+                                role: agent.role.clone(),
+                                provider: agent.provider.clone(),
+                                model: model_label,
+                                permissions: perms_csv,
+                                decision: decision_label,
+                                status: status_str.to_string(),
+                                instruction: redacted_prompt,
+                                summary: summary_raw.to_string(),
+                                stamp: Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                            };
+                            {
+                                let guard = state_clone.inner.lock().unwrap();
+                                let _ = guard.record_receipt(&receipt);
+                            }
+                            emit_changed(&app_clone, "state");
                         }
 
                         invoke_res
@@ -705,12 +938,14 @@ fn handle_action(
         "cancel" => {
             let mut active_chat: Option<String> = None;
             {
-                let guard = state.inner.lock().unwrap();
+                let mut guard = state.inner.lock().unwrap();
                 if let Some(ref flag) = guard.cancel_flag {
                     flag.store(true, Ordering::Relaxed);
                     active_chat = guard.busy.clone();
                 }
+                guard.pending_approvals.clear();
             }
+            state.approvals.cancel_all();
             if let Some(chat_id) = active_chat {
                 let guard = state.inner.lock().unwrap();
                 let _ = guard.record_event(
@@ -721,6 +956,24 @@ fn handle_action(
                 drop(guard);
                 emit_changed(app, "state");
             }
+            Ok(Value::Null)
+        }
+        "approve" | "deny" => {
+            let id = arg.as_str().unwrap_or("").trim().to_string();
+            if id.is_empty() {
+                return Err("Geçersiz onay kimliği.".to_string());
+            }
+            let decision = if action == "approve" {
+                ApprovalOutcome::Approved
+            } else {
+                ApprovalOutcome::Denied
+            };
+            state.approvals.resolve(&id, decision);
+            {
+                let mut guard = state.inner.lock().unwrap();
+                guard.pending_approvals.retain(|p| p.id != id);
+            }
+            emit_changed(app, "state");
             Ok(Value::Null)
         }
         "chat" => {
@@ -908,6 +1161,7 @@ fn handle_action(
                 let can_write = key != "main" && arg.get("can_write").and_then(Value::as_bool).unwrap_or(false);
                 let allow_mcp = key != "main" && arg.get("allow_mcp").and_then(Value::as_bool).unwrap_or(false);
                 let allow_network = key != "main" && arg.get("allow_network").and_then(Value::as_bool).unwrap_or(false);
+                let require_approval = key != "main" && arg.get("require_approval").and_then(Value::as_bool).unwrap_or(false);
                 let expertise = if key != "main" {
                     arg.get("expertise").and_then(Value::as_str).unwrap_or("")
                 } else {
@@ -955,6 +1209,7 @@ fn handle_action(
                 }
                 let agent = Agent::new(provider, model, role, enabled)
                     .with_permissions(can_write, allow_mcp, allow_network)
+                    .with_approval(require_approval)
                     .with_profile(expertise, instructions)
                     .with_effort(effort)
                     .with_mcp_servers(mcp_servers)
@@ -1358,6 +1613,7 @@ pub fn run() {
     let bridge = BridgeInner::new(data_dir).expect("AI Studio veritabanı başlatılamadı");
     let app_state = Arc::new(AppState {
         inner: Mutex::new(bridge),
+        approvals: ApprovalHub::new(),
     });
 
     let probe_state = Arc::clone(&app_state);

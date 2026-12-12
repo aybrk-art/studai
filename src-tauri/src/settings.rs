@@ -142,6 +142,11 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
             Some(Value::Array(_)) | None => Vec::new(),
             _ => return Err("Ajanın skill listesi geçersiz.".to_string()),
         };
+        let require_approval = match rec.get("require_approval") {
+            Some(Value::Bool(b)) => key != "main" && *b,
+            None => false,
+            _ => return Err("Ajanın onay kapısı ayarı geçersiz.".to_string()),
+        };
 
         if !PROVIDER_NAMES.contains(&provider.as_str()) {
             return Err("Ajanın sağlayıcısı, modeli veya rolü geçersiz.".to_string());
@@ -154,6 +159,7 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
             key.clone(),
             Agent::new(provider, model, role, key == "main" || enabled)
                 .with_permissions(can_write, allow_mcp, allow_network)
+                .with_approval(require_approval)
                 .with_profile(expertise, instructions)
                 .with_effort(effort)
                 .with_mcp_servers(mcp_servers)

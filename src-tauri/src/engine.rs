@@ -95,6 +95,8 @@ pub struct Agent {
     pub mcp_servers: Vec<String>,
     #[serde(default)]
     pub skills: Vec<String>,
+    #[serde(default)]
+    pub require_approval: bool,
 }
 
 fn default_true() -> bool {
@@ -116,6 +118,7 @@ impl Agent {
             effort: String::new(),
             mcp_servers: Vec::new(),
             skills: Vec::new(),
+            require_approval: false,
         }
     }
 
@@ -128,6 +131,11 @@ impl Agent {
         self.can_write = can_write;
         self.allow_mcp = allow_mcp;
         self.allow_network = allow_network;
+        self
+    }
+
+    pub fn with_approval(mut self, require_approval: bool) -> Self {
+        self.require_approval = require_approval;
         self
     }
 
