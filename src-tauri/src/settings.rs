@@ -131,6 +131,17 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
             Some(Value::Array(_)) | None => Vec::new(),
             _ => return Err("Ajanın MCP sunucu listesi geçersiz.".to_string()),
         };
+        let skills: Vec<String> = match rec.get("skills") {
+            Some(Value::Array(arr)) if key != "main" => arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|s| crate::skills_hub::is_valid_skill_id(s))
+                .map(String::from)
+                .collect(),
+            Some(Value::Array(_)) | None => Vec::new(),
+            _ => return Err("Ajanın skill listesi geçersiz.".to_string()),
+        };
 
         if !PROVIDER_NAMES.contains(&provider.as_str()) {
             return Err("Ajanın sağlayıcısı, modeli veya rolü geçersiz.".to_string());
@@ -145,7 +156,8 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
                 .with_permissions(can_write, allow_mcp, allow_network)
                 .with_profile(expertise, instructions)
                 .with_effort(effort)
-                .with_mcp_servers(mcp_servers),
+                .with_mcp_servers(mcp_servers)
+                .with_skills(skills),
         );
     }
 

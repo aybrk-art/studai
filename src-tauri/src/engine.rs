@@ -6,6 +6,7 @@ use crate::mcp_hub::{
     antigravity_extra_mcp_config_json, claude_mcp_config_json, codex_scoped_mcp_args,
     is_valid_mcp_name, McpServer,
 };
+use crate::skills_hub::{build_skill_prompt_section, is_valid_skill_id, SkillInfo};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -91,6 +92,8 @@ pub struct Agent {
     pub effort: String,
     #[serde(default)]
     pub mcp_servers: Vec<String>,
+    #[serde(default)]
+    pub skills: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -111,6 +114,7 @@ impl Agent {
             instructions: String::new(),
             effort: String::new(),
             mcp_servers: Vec::new(),
+            skills: Vec::new(),
         }
     }
 
@@ -144,6 +148,16 @@ impl Agent {
             .into_iter()
             .map(|s| s.trim().to_string())
             .filter(|s| is_valid_mcp_name(s) && seen.insert(s.clone()))
+            .collect();
+        self
+    }
+
+    pub fn with_skills(mut self, skills: Vec<String>) -> Self {
+        let mut seen = HashSet::new();
+        self.skills = skills
+            .into_iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| is_valid_skill_id(s) && seen.insert(s.clone()))
             .collect();
         self
     }
@@ -1073,7 +1087,7 @@ where
     L: Fn(&str) + Sync,
     T: Fn(TaskEvent) + Sync,
 {
-    orchestrate_with_options(question, agents, history, project_dir, None, None, log, call, on_task, max_workers)
+    orchestrate_with_options(question, agents, history, project_dir, None, &[], None, log, call, on_task, max_workers)
 }
 
 pub fn orchestrate_with_options<F, L, T>(
@@ -1082,6 +1096,7 @@ pub fn orchestrate_with_options<F, L, T>(
     history: &[HistoryMessage],
     project_dir: Option<&Path>,
     project_memory: Option<&str>,
+    skills_catalog: &[SkillInfo],
     effort_override: Option<&'static str>,
     log: &L,
     call: &F,
@@ -1143,6 +1158,9 @@ where
             if agent.allow_mcp && !agent.mcp_servers.is_empty() {
                 entry["mcp_servers"] = json!(agent.mcp_servers);
             }
+            if !agent.skills.is_empty() {
+                entry["skills"] = json!(agent.skills);
+            }
             entry
         })
         .collect();
@@ -1176,6 +1194,7 @@ where
                     question,
                     valid_project,
                     clean_memory.as_deref(),
+                    skills_catalog,
                     effort_override,
                     log,
                     call,
@@ -1230,6 +1249,7 @@ where
         question,
         valid_project,
         clean_memory.as_deref(),
+        skills_catalog,
         effort_override,
         log,
         call,
@@ -1261,6 +1281,7 @@ pub fn run_tasks<F, L, T>(
     question: &str,
     project_dir: Option<&Path>,
     project_memory: Option<&str>,
+    skills_catalog: &[SkillInfo],
     effort_override: Option<&'static str>,
     log: &L,
     call: &F,
@@ -1382,8 +1403,9 @@ where
                     .filter(|m| !m.is_empty())
                     .map(|m| format!("\nProject memory: {}", head_chars(m, 4000)))
                     .unwrap_or_default();
+                let skill_block = build_skill_prompt_section(&agent.skills, skills_catalog, policy.allow_write);
                 let worker_prompt = format!(
-                    "Specialist role: {role}.{profile_prefix} {} Respond concisely in English so the orchestrator can synthesize your output cleanly.{mem_line}\nUser request: {question}\nTask: {instruction}",
+                    "Specialist role: {role}.{profile_prefix} {} Respond concisely in English so the orchestrator can synthesize your output cleanly.{mem_line}{skill_block}\nUser request: {question}\nTask: {instruction}",
                     caps.join(" ")
                 );
                 let invoke_opts = InvokeOptions {
@@ -1515,8 +1537,18 @@ mod tests {
             "modeler".to_string(),
             Agent::new("Codex", "w1", "Modelleme", true)
                 .with_permissions(true, true, false)
-                .with_profile("blender, 3d, mesh", "Always verify saved .blend files."),
+                .with_profile("blender, 3d, mesh", "Always verify saved .blend files.")
+                .with_skills(vec!["blender-mesh".into()]),
         );
+        let skills = vec![SkillInfo {
+            id: "blender-mesh".into(),
+            name: "Blender Mesh".into(),
+            description: "Manifold mesh workflow.".into(),
+            body: "Apply transforms before saving.".into(),
+            source: "studai".into(),
+            path: String::new(),
+            editable: true,
+        }];
 
         let saw_pol = Mutex::new(Vec::new());
         let res = orchestrate_with_options(
@@ -1525,6 +1557,7 @@ mod tests {
             &[],
             Some(dir.path()),
             Some("Always use Blender 4.x Python API and save in UTF-8."),
+            &skills,
             Some("medium"),
             &|_| {},
             &|agent, prompt, opts| {
@@ -1532,6 +1565,7 @@ mod tests {
                     assert!(prompt.contains("\"can_write\":true"));
                     assert!(prompt.contains("\"allow_mcp\":true"));
                     assert!(prompt.contains("\"expertise\":\"blender, 3d, mesh\""));
+                    assert!(prompt.contains("\"skills\":[\"blender-mesh\"]"));
                     assert!(prompt.contains("Always use Blender 4.x Python API"));
                     assert_eq!(opts.policy.effort_override, Some("medium"));
                     return Ok(r#"{"tasks":[{"agent_id":"modeler","task":"Create a cube"}]}"#.to_string());
@@ -1542,6 +1576,7 @@ mod tests {
                 assert!(prompt.contains("Expertise: blender, 3d, mesh."));
                 assert!(prompt.contains("Role instructions: Always verify saved .blend files."));
                 assert!(prompt.contains("Project memory: Always use Blender 4.x Python API"));
+                assert!(prompt.contains("Apply transforms before saving."));
                 saw_pol.lock().unwrap().push((opts.policy, opts.workspace_dir.map(Path::to_path_buf)));
                 Ok("Kup.blend kaydedildi".to_string())
             },

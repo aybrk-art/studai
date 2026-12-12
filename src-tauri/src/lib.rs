@@ -6,6 +6,7 @@ pub mod engine;
 pub mod mcp_hub;
 pub mod model_catalog;
 pub mod settings;
+pub mod skills_hub;
 
 use account_status::{cli_version, require_plan, status_text};
 use chrono::Local;
@@ -17,6 +18,10 @@ use engine::{
 use mcp_hub::{
     discover_all_cli_mcp_servers, is_valid_mcp_name, load_hub_servers, save_hub_servers,
     validate_mcp_server, McpServer,
+};
+use skills_hub::{
+    delete_studai_skill, discover_skills, is_valid_skill_id, parse_skill_md, save_studai_skill,
+    slugify_skill_id, SkillInfo,
 };
 use model_catalog::{list_models, CLAUDE_ALIASES};
 use rusqlite::{params, Connection};
@@ -42,6 +47,7 @@ struct BridgeInner {
     agents: BTreeMap<String, Agent>,
     mcp_hub: BTreeMap<String, McpServer>,
     discovered_mcp: Vec<McpServer>,
+    skills: Vec<SkillInfo>,
     provider_ready: BTreeMap<String, bool>,
     attachments: Vec<(String, String)>,
     chat: String,
@@ -65,6 +71,7 @@ impl BridgeInner {
             agents,
             mcp_hub,
             discovered_mcp: Vec::new(),
+            skills: Vec::new(),
             provider_ready: BTreeMap::new(),
             attachments: Vec::new(),
             chat: String::new(),
@@ -90,7 +97,25 @@ impl BridgeInner {
         if bridge.chat.is_empty() {
             bridge.chat = bridge.new_chat("")?;
         }
+        bridge.refresh_skills_cache();
         Ok(bridge)
+    }
+
+    fn active_project_dir(&self) -> Option<PathBuf> {
+        let db = self.open_db().ok()?;
+        let proj: String = db
+            .query_row("SELECT project FROM chat WHERE id=?", params![self.chat], |r| r.get(0))
+            .ok()?;
+        if proj.trim().is_empty() {
+            return None;
+        }
+        let pb = PathBuf::from(proj);
+        if pb.is_dir() { Some(pb) } else { None }
+    }
+
+    fn refresh_skills_cache(&mut self) {
+        let proj = self.active_project_dir();
+        self.skills = discover_skills(proj.as_deref());
     }
 
     fn open_db(&self) -> Result<Connection, String> {
@@ -204,6 +229,7 @@ impl BridgeInner {
             "agents": self.agents,
             "mcp_hub": self.mcp_hub,
             "discovered_mcp": self.discovered_mcp,
+            "skills": self.skills,
             "providers": PROVIDER_NAMES,
             "provider_ready": self.provider_ready,
             "busy": self.busy,
@@ -265,7 +291,7 @@ fn handle_action(
                 )
             };
             let effort_override = normalize_effort(effort_raw)?;
-            let (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, history) = {
+            let (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, history) = {
                 let mut guard = state.inner.lock().unwrap();
                 if guard.busy.is_some() || text.trim().is_empty() {
                     return Err("Mesaj boş veya bir görev çalışıyor.".to_string());
@@ -317,6 +343,8 @@ fn handle_action(
                 let agents_snap = guard.agents.clone();
                 let mcp_hub_snap = guard.mcp_hub.clone();
                 let discovered_mcp_snap = guard.discovered_mcp.clone();
+                let skills_snap = discover_skills(project_dir.as_deref());
+                guard.skills = skills_snap.clone();
                 let main_provider = agents_snap
                     .get("main")
                     .map(|a| a.provider.as_str())
@@ -360,7 +388,7 @@ fn handle_action(
                     "user",
                     &json!({"text": text, "context": question, "files": files}),
                 )?;
-                (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, history)
+                (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, history)
             };
             emit_changed(app, "state");
 
@@ -380,6 +408,7 @@ fn handle_action(
                     &history,
                     project_dir.as_deref(),
                     project_memory.as_deref(),
+                    &skills_snap,
                     effort_override,
                     &|msg| record_and_emit("log", Value::String(msg.to_string())),
                     &|agent, prompt, opts| {
@@ -496,6 +525,7 @@ fn handle_action(
             } else {
                 guard.new_chat(&chosen)?
             };
+            guard.refresh_skills_cache();
             drop(guard);
             emit_changed(app, "state");
             Ok(Value::Null)
@@ -650,6 +680,21 @@ fn handle_action(
                 } else {
                     Vec::new()
                 };
+                let skills: Vec<String> = if key != "main" {
+                    arg.get("skills")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|s| is_valid_skill_id(s))
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 if role.is_empty() {
                     return Err("Rol adı gir.".to_string());
                 }
@@ -657,7 +702,8 @@ fn handle_action(
                     .with_permissions(can_write, allow_mcp, allow_network)
                     .with_profile(expertise, instructions)
                     .with_effort(effort)
-                    .with_mcp_servers(mcp_servers);
+                    .with_mcp_servers(mcp_servers)
+                    .with_skills(skills);
                 arguments(&agent)?;
                 updated.insert(key, agent);
             }
@@ -726,6 +772,88 @@ fn handle_action(
         }
         "refresh_mcp" => {
             spawn_mcp_discovery(app.clone(), Arc::clone(state));
+            Ok(Value::Null)
+        }
+        "save_skill" => {
+            let id = arg.get("id").and_then(Value::as_str).unwrap_or("");
+            let name = arg.get("name").and_then(Value::as_str).unwrap_or("");
+            let description = arg.get("description").and_then(Value::as_str).unwrap_or("");
+            let body = arg.get("body").and_then(Value::as_str).unwrap_or("");
+            save_studai_skill(id, name, description, body)?;
+            {
+                let mut guard = state.inner.lock().unwrap();
+                guard.refresh_skills_cache();
+            }
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "delete_skill" => {
+            let id = arg.as_str().unwrap_or("").trim();
+            delete_studai_skill(id)?;
+            {
+                let mut guard = state.inner.lock().unwrap();
+                guard.refresh_skills_cache();
+                let still_exists = guard.skills.iter().any(|s| s.id == id);
+                if !still_exists {
+                    let mut changed = false;
+                    let mut copy = guard.agents.clone();
+                    for a in copy.values_mut() {
+                        let before = a.skills.len();
+                        a.skills.retain(|s| s != id);
+                        if a.skills.len() != before {
+                            changed = true;
+                        }
+                    }
+                    if changed {
+                        let _ = save_agents(&copy);
+                        guard.agents = copy;
+                    }
+                }
+            }
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "import_skill_file" => {
+            let Some(path) = rfd::FileDialog::new()
+                .set_title("SKILL.md dosyası seç")
+                .add_filter("Markdown", &["md"])
+                .pick_file()
+            else {
+                return Ok(Value::Null);
+            };
+            let meta = fs::metadata(&path).map_err(|e| format!("Dosya okunamadı: {e}"))?;
+            if meta.len() > 64 * 1024 {
+                return Err("SKILL.md boyutu 64 KB sınırını aşıyor.".to_string());
+            }
+            let raw = fs::read_to_string(&path).map_err(|e| format!("UTF-8 SKILL.md okunamadı: {e}"))?;
+            let fallback = path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str())
+                .filter(|_| {
+                    path.file_name()
+                        .and_then(|f| f.to_str())
+                        .map(|f| f.eq_ignore_ascii_case("SKILL.md"))
+                        .unwrap_or(false)
+                })
+                .or_else(|| path.file_stem().and_then(|s| s.to_str()))
+                .unwrap_or("imported-skill");
+            let id = slugify_skill_id(fallback);
+            let (name, description, body) = parse_skill_md(&raw, &id);
+            save_studai_skill(&id, &name, &description, &body)?;
+            {
+                let mut guard = state.inner.lock().unwrap();
+                guard.refresh_skills_cache();
+            }
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "refresh_skills" => {
+            {
+                let mut guard = state.inner.lock().unwrap();
+                guard.refresh_skills_cache();
+            }
+            emit_changed(app, "state");
             Ok(Value::Null)
         }
         "models" | "quota" | "diff" => {

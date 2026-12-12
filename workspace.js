@@ -40,6 +40,7 @@ const I18N = {
     navAgents: "Ajan yönetimi",
     navProviders: "Model sağlayıcıları",
     navMcp: "MCP Merkezi",
+    navSkills: "Skill Kütüphanesi",
     navWorkflow: "Görev akışı",
     navFiles: "Proje dosyaları",
     navDiff: "Git değişiklikleri",
@@ -175,6 +176,30 @@ const I18N = {
       "Belirli sunucuları seçersen ajan yalnızca onları kullanır (kota tasarrufu + izolasyon). Hiçbirini seçmezsen sağlayıcıdaki tüm MCP'ler açık kalır.",
     mcpAssignEmpty: "Atanacak MCP bulunamadı. Sol menüdeki MCP Merkezi'nden ekleyebilirsin.",
     mcpSourceHub: "Hub",
+    skillsTitle: "Sağlayıcı Bağımsız Skill Kütüphanesi (SKILL.md)",
+    skillsStudaiSection: "Studai Skill'leri (~/.studai/skills/)",
+    skillsDiscoveredSection: "Proje & CLI Skill'leri (Otomatik Bulunan)",
+    skillAdd: "Yeni SKILL.md",
+    skillEdit: "SKILL.md düzenle",
+    skillImportFile: ".md dosyası aktar",
+    skillCopyToStudai: "Kütüphaneye kopyala",
+    skillIdLabel: "Skill kimliği (slug)",
+    skillIdPlaceholder: "Örn. blender-mesh, roblox-rojo",
+    skillNameLabel: "Ad",
+    skillNamePlaceholder: "Örn. Blender Mesh Uzmanı",
+    skillDescLabel: "Kısa açıklama (tetikleyici özet)",
+    skillDescPlaceholder:
+      "Örn. Temiz manifold 3D mesh oluşturma ve .blend doğrulama kuralları",
+    skillBodyLabel: "Talimat içeriği (SKILL.md Markdown)",
+    skillBodyPlaceholder: "Adım adım kuralları, kontrol listelerini ve örnekleri yaz…",
+    skillNoneStudai: "Henüz Studai kütüphanesine eklenmiş SKILL.md yok.",
+    skillNoneDiscovered: "Aktif projede veya kurulu CLI'larda skill bulunamadı.",
+    skillAssignLabel: "Atanan Skill'ler (SKILL.md)",
+    skillAssignHint:
+      "Seçili SKILL.md talimatları Codex, Antigravity ve Claude Code dahil tüm sağlayıcılarda bu ajana otomatik ve kota dostu biçimde yüklenir.",
+    skillAssignEmpty:
+      "Henüz skill yok. Sol menüdeki Skill Kütüphanesi'nden oluşturabilir veya .md dosyası aktarabilirsin.",
+    skillTag: "Skill",
     toggleThemeBtn: "Açık / koyu tema değiştir",
     langLabel: "Arayüz dili",
     langTr: "Türkçe",
@@ -191,6 +216,7 @@ const I18N = {
     navAgents: "Agent management",
     navProviders: "Model providers",
     navMcp: "MCP Hub",
+    navSkills: "Skills (SKILL.md)",
     navWorkflow: "Workflow graph",
     navFiles: "Project files",
     navDiff: "Git diff & review",
@@ -325,6 +351,30 @@ const I18N = {
       "Select specific servers to restrict this agent strictly to those MCPs (saves quota & prevents tool bleed). Leave all unchecked to allow all MCPs on its provider.",
     mcpAssignEmpty: "No MCP servers available yet. Add one in MCP Hub from the sidebar.",
     mcpSourceHub: "Hub",
+    skillsTitle: "Cross-Provider Skills Library (SKILL.md)",
+    skillsStudaiSection: "Studai Skills (~/.studai/skills/)",
+    skillsDiscoveredSection: "Project & CLI Skills (Auto-Discovered)",
+    skillAdd: "New SKILL.md",
+    skillEdit: "Edit SKILL.md",
+    skillImportFile: "Import .md file",
+    skillCopyToStudai: "Copy to Studai",
+    skillIdLabel: "Skill ID (slug)",
+    skillIdPlaceholder: "e.g. blender-mesh, roblox-rojo",
+    skillNameLabel: "Name",
+    skillNamePlaceholder: "e.g. Blender Mesh Builder",
+    skillDescLabel: "Short description (trigger summary)",
+    skillDescPlaceholder:
+      "e.g. Clean manifold 3D mesh creation and .blend verification workflow",
+    skillBodyLabel: "Instructions (SKILL.md Markdown)",
+    skillBodyPlaceholder: "Write step-by-step instructions, checklists, and rules…",
+    skillNoneStudai: "No Studai SKILL.md entries yet.",
+    skillNoneDiscovered: "No project or CLI skills detected.",
+    skillAssignLabel: "Assigned Skills (SKILL.md)",
+    skillAssignHint:
+      "Selected SKILL.md instructions load identically across Codex, Antigravity, and Claude Code with quota-friendly progressive disclosure.",
+    skillAssignEmpty:
+      "No skills yet. Create or import a SKILL.md from the Skills sidebar item.",
+    skillTag: "Skill",
     toggleThemeBtn: "Toggle light / dark theme",
     langLabel: "Interface language",
     langTr: "Türkçe",
@@ -485,6 +535,7 @@ function navItems() {
     ["agents", t("navAgents"), "smart_toy"],
     ["providers", t("navProviders"), "hub"],
     ["mcp", t("navMcp"), "extension"],
+    ["skills", t("navSkills"), "auto_stories"],
     ["workflow", t("navWorkflow"), "account_tree"],
     ["attach", t("navFiles"), "folder_copy"],
     ["diff", t("navDiff"), "difference"],
@@ -519,6 +570,9 @@ function permTags(a) {
     }
   }
   if (a.allow_network) tags.push(t("permNet"));
+  const sks = Array.isArray(a.skills) ? a.skills : [];
+  if (sks.length === 1) tags.push(t("skillTag") + "(" + sks[0] + ")");
+  else if (sks.length > 1) tags.push(t("skillTag") + "(" + sks.length + ")");
   return tags.length ? " · " + tags.join("+") : "";
 }
 
@@ -704,6 +758,7 @@ async function render() {
   runNode.classList.toggle("busy", active);
 
   const mcpCount = allMcpNames().size;
+  const skillCount = (S.skills || []).length;
   $("nav").innerHTML = navItems()
     .map(([k, v, i]) => {
       let badge = "";
@@ -712,6 +767,8 @@ async function render() {
         badge = '<span class="navBadge">' + agentEntries.length + "</span>";
       else if (k === "mcp" && mcpCount > 0)
         badge = '<span class="navBadge">' + mcpCount + "</span>";
+      else if (k === "skills" && skillCount > 0)
+        badge = '<span class="navBadge">' + skillCount + "</span>";
       else if (k === "providers")
         badge =
           '<span class="navDot' +
@@ -1324,6 +1381,7 @@ async function edit(id) {
           '</label><textarea id="instructions" rows="2" placeholder="' +
           esc(t("instructionsPlaceholder")) +
           '"></textarea></div>' +
+          '<div id="skillPicker" class="mcpPicker" style="margin-left:0"></div>' +
           '<div class="permGroup">' +
           '<label class="checkRow"><input id="enabled" type="checkbox"> ' +
           esc(t("canReceiveTasks")) +
@@ -1417,6 +1475,49 @@ async function edit(id) {
   if ($("#allowMcp")) {
     $("#allowMcp").onchange = renderMcpPicker;
     renderMcpPicker();
+  }
+
+  const skillBox = $("#skillPicker");
+  if (skillBox) {
+    const selectedSkillSet = new Set(Array.isArray(a.skills) ? a.skills : []);
+    const catalogMap = new Map();
+    for (const sk of S?.skills || []) catalogMap.set(sk.id, sk);
+    for (const sid of selectedSkillSet) {
+      if (!catalogMap.has(sid)) {
+        catalogMap.set(sid, { id: sid, name: sid, description: "", source: "studai" });
+      }
+    }
+    const allSkills = Array.from(catalogMap.values()).sort((x, y) =>
+      x.id.localeCompare(y.id),
+    );
+    skillBox.innerHTML =
+      '<div class="mcpPickerHead">' +
+      esc(t("skillAssignLabel")) +
+      '</div><div class="checkHint" style="margin:0">' +
+      esc(t("skillAssignHint")) +
+      "</div>" +
+      (allSkills.length
+        ? '<div class="mcpChoiceList">' +
+          allSkills
+            .map(
+              (sk) =>
+                '<label class="mcpChoiceRow" title="' +
+                esc(sk.description || sk.name) +
+                '"><input type="checkbox" class="skillChoice" value="' +
+                esc(sk.id) +
+                '"' +
+                (selectedSkillSet.has(sk.id) ? " checked" : "") +
+                '><span class="ellipsis">' +
+                esc(sk.name) +
+                '</span><span class="mcpSourceTag">' +
+                esc(sk.source) +
+                "</span></label>",
+            )
+            .join("") +
+          "</div>"
+        : '<div class="checkHint" style="margin:0">' +
+          esc(t("skillAssignEmpty")) +
+          "</div>");
   }
 
   providerSelect.onchange = () => {
@@ -1618,6 +1719,108 @@ function editMcpForm(name = "") {
   syncTransport();
 }
 
+function skillsHub() {
+  const all = S?.skills || [];
+  const studaiSkills = all.filter((s) => s.editable);
+  const discoveredSkills = all.filter((s) => !s.editable);
+  const studaiIds = new Set(studaiSkills.map((s) => s.id));
+
+  modal(
+    t("skillsTitle"),
+    '<div class="mcpSectionTitle">' +
+      esc(t("skillsStudaiSection")) +
+      '</div><div class="dialogList">' +
+      (studaiSkills.length
+        ? studaiSkills
+            .map(
+              (sk) =>
+                '<div class="mcpRowCard"><div class="mcpRowInfo"><div class="mcpRowHead"><b>' +
+                esc(sk.name) +
+                '</b><span class="mcpSourceTag">' +
+                esc(sk.id) +
+                '</span></div><span class="mcpRowCmd ellipsis">' +
+                esc(sk.description || sk.path) +
+                '</span></div><div class="mcpRowActions">' +
+                button("editSkill", "", "edit", sk.id, "secondaryBtn") +
+                button("deleteSkill", "", "delete", sk.id, "danger") +
+                "</div></div>",
+            )
+            .join("")
+        : '<div class="catalogEmpty">' + esc(t("skillNoneStudai")) + "</div>") +
+      '</div><div class="mcpSectionTitle">' +
+      esc(t("skillsDiscoveredSection")) +
+      '</div><div class="dialogList">' +
+      (discoveredSkills.length
+        ? discoveredSkills
+            .map((sk) => {
+              const copied = studaiIds.has(sk.id);
+              return (
+                '<div class="mcpRowCard"><div class="mcpRowInfo"><div class="mcpRowHead"><b>' +
+                esc(sk.name) +
+                '</b><span class="mcpSourceTag">' +
+                esc(sk.source) +
+                '</span></div><span class="mcpRowCmd ellipsis">' +
+                esc(sk.description || sk.path) +
+                '</span></div><div class="mcpRowActions">' +
+                (copied
+                  ? '<span class="mcpSourceTag">' + esc(t("mcpImported")) + "</span>"
+                  : button("copySkill", t("skillCopyToStudai"), "download", sk.id, "secondaryBtn")) +
+                "</div></div>"
+              );
+            })
+            .join("")
+        : '<div class="catalogEmpty">' + esc(t("skillNoneDiscovered")) + "</div>") +
+      '</div><div class="actions">' +
+      button("addSkill", t("skillAdd"), "add", "", "primary") +
+      button("importSkillFile", t("skillImportFile"), "upload_file", "", "secondaryBtn") +
+      button("refreshSkills", t("refresh"), "refresh", "", "secondaryBtn") +
+      "</div>",
+  );
+  dialog.dataset.live = "skills";
+}
+
+function editSkillForm(id = "") {
+  const existing = (id && (S?.skills || []).find((s) => s.id === id)) || {
+    id: "",
+    name: "",
+    description: "",
+    body: "",
+  };
+  modal(
+    id ? t("skillEdit") : t("skillAdd"),
+    '<div class="field"><label for="skillId">' +
+      esc(t("skillIdLabel")) +
+      '</label><input id="skillId" placeholder="' +
+      esc(t("skillIdPlaceholder")) +
+      '"' +
+      (id ? " readonly" : "") +
+      "></div>" +
+      '<div class="field"><label for="skillName">' +
+      esc(t("skillNameLabel")) +
+      '</label><input id="skillName" placeholder="' +
+      esc(t("skillNamePlaceholder")) +
+      '"></div>' +
+      '<div class="field"><label for="skillDesc">' +
+      esc(t("skillDescLabel")) +
+      '</label><input id="skillDesc" placeholder="' +
+      esc(t("skillDescPlaceholder")) +
+      '"></div>' +
+      '<div class="field"><label for="skillBody">' +
+      esc(t("skillBodyLabel")) +
+      '</label><textarea id="skillBody" rows="8" placeholder="' +
+      esc(t("skillBodyPlaceholder")) +
+      '"></textarea></div>' +
+      '<div class="actions">' +
+      button("saveSkill", t("save"), "check", "", "primary") +
+      button("skills", t("navSkills"), "arrow_back", "", "secondaryBtn") +
+      "</div>",
+  );
+  $("#skillId").value = existing.id || "";
+  $("#skillName").value = existing.name || "";
+  $("#skillDesc").value = existing.description || "";
+  $("#skillBody").value = existing.body || "";
+}
+
 function quotas() {
   modal(
     t("navProviders"),
@@ -1789,6 +1992,10 @@ async function act(cmd, val = "") {
           document.querySelectorAll("#mcpPicker .mcpChoice:checked"),
           (el) => el.value,
         ),
+        skills: Array.from(
+          document.querySelectorAll("#skillPicker .skillChoice:checked"),
+          (el) => el.value,
+        ),
         allow_network: $("#allowNetwork")?.checked ?? false,
         expertise: $("#expertise")?.value ?? "",
         instructions: $("#instructions")?.value ?? "",
@@ -1859,6 +2066,53 @@ async function act(cmd, val = "") {
       break;
     case "refreshMcp":
       await rpc("refresh_mcp");
+      break;
+    case "skills":
+      skillsHub();
+      break;
+    case "addSkill":
+      editSkillForm("");
+      break;
+    case "editSkill":
+      editSkillForm(val);
+      break;
+    case "saveSkill":
+      await rpc("save_skill", {
+        id: $("#skillId").value,
+        name: $("#skillName").value,
+        description: $("#skillDesc").value,
+        body: $("#skillBody").value,
+      });
+      await render();
+      skillsHub();
+      break;
+    case "deleteSkill":
+      await rpc("delete_skill", val);
+      await render();
+      skillsHub();
+      break;
+    case "importSkillFile":
+      await rpc("import_skill_file");
+      await render();
+      skillsHub();
+      break;
+    case "copySkill":
+      {
+        const sk = (S?.skills || []).find((s) => s.id === val);
+        if (sk) {
+          await rpc("save_skill", {
+            id: sk.id,
+            name: sk.name,
+            description: sk.description,
+            body: sk.body,
+          });
+          await render();
+          skillsHub();
+        }
+      }
+      break;
+    case "refreshSkills":
+      await rpc("refresh_skills");
       break;
     case "login":
       await rpc("login", val);
@@ -2048,6 +2302,7 @@ function handleBridgeEvent(msg) {
     render()
       .then(() => {
         if (isModalOpen() && dialog.dataset.live === "mcp") mcpHub();
+        if (isModalOpen() && dialog.dataset.live === "skills") skillsHub();
       })
       .catch((e) => tell(e.message));
     return;
