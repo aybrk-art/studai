@@ -644,7 +644,13 @@ function project() {
 
 function quotaBadge(provider) {
   const q = S?.provider_quotas?.[provider];
-  if (!q || q.remaining_pct === null || q.remaining_pct === undefined) return "";
+  if (
+    !q ||
+    !q.connected ||
+    q.remaining_pct === null ||
+    q.remaining_pct === undefined
+  )
+    return "";
   const pct = Number(q.remaining_pct);
   const cls = pct >= 50 ? "qOk" : pct >= 20 ? "qWarn" : "qLow";
   const tip =
@@ -1223,7 +1229,9 @@ async function render() {
       '"></b><span class="cardTitle ellipsis">' +
       esc(a.role) +
       "</span>" +
-      quotaBadge(a.provider) +
+      ((isMain || a.enabled) && isConnected(a.provider)
+        ? quotaBadge(a.provider)
+        : "") +
       '<span class="tag ' +
       tagCls +
       '">' +
@@ -1306,7 +1314,7 @@ async function render() {
       '"></b><span class="cardTitle ellipsis">' +
       esc(a.role) +
       "</span>" +
-      quotaBadge(a.provider) +
+      (a.enabled && connected ? quotaBadge(a.provider) : "") +
       '</span><span class="cardMeta ellipsis">' +
       esc(
         a.provider +

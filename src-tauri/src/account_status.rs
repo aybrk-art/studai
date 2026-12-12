@@ -274,35 +274,42 @@ pub fn status_text(provider: &str) -> Result<String, String> {
 }
 
 pub fn parse_antigravity_remaining_pct(groups: &[Value]) -> (Option<u8>, String, String) {
-    let mut min_pct: Option<f64> = None;
-    let mut win_label = String::new();
-    let mut reset_str = String::new();
+    let mut min_5h: Option<(f64, String)> = None;
+    let mut min_any: Option<(f64, String, String)> = None;
     for group in groups {
         if let Some(buckets) = group.get("buckets").and_then(Value::as_array) {
             for bucket in buckets {
                 if let Some(frac) = bucket.get("remaining_fraction").and_then(Value::as_f64) {
                     let pct = (frac * 100.0).clamp(0.0, 100.0);
-                    if min_pct.map(|m| pct < m).unwrap_or(true) {
-                        min_pct = Some(pct);
-                        win_label = match bucket.get("window").and_then(Value::as_str) {
-                            Some("5h") => "5h".to_string(),
-                            Some("weekly") => "weekly".to_string(),
-                            Some(other) => other.to_string(),
-                            None => String::new(),
-                        };
-                        reset_str = reset_label(bucket.get("reset_time"));
+                    let win = match bucket.get("window").and_then(Value::as_str) {
+                        Some("5h") => "5h".to_string(),
+                        Some("weekly") => "weekly".to_string(),
+                        Some(other) => other.to_string(),
+                        None => String::new(),
+                    };
+                    let reset_str = reset_label(bucket.get("reset_time"));
+                    if win == "5h" && min_5h.as_ref().map(|(m, _)| pct < *m).unwrap_or(true) {
+                        min_5h = Some((pct, reset_str.clone()));
+                    }
+                    if min_any.as_ref().map(|(m, _, _)| pct < *m).unwrap_or(true) {
+                        min_any = Some((pct, win, reset_str));
                     }
                 }
             }
         }
     }
-    (min_pct.map(|p| p.round() as u8), win_label, reset_str)
+    if let Some((pct, reset)) = min_5h {
+        return (Some(pct.round() as u8), "5h".to_string(), reset);
+    }
+    match min_any {
+        Some((pct, win, reset)) => (Some(pct.round() as u8), win, reset),
+        None => (None, String::new(), String::new()),
+    }
 }
 
 pub fn parse_codex_remaining_pct(result: &Value) -> (Option<u8>, String, String) {
-    let mut min_rem: Option<f64> = None;
-    let mut win_label = String::new();
-    let mut reset_str = String::new();
+    let mut min_5h: Option<(f64, String)> = None;
+    let mut min_any: Option<(f64, String, String)> = None;
 
     let mut buckets: Vec<&Value> = Vec::new();
     if let Some(map) = result.get("rateLimitsByLimitId").and_then(Value::as_object) {
@@ -320,21 +327,33 @@ pub fn parse_codex_remaining_pct(result: &Value) -> (Option<u8>, String, String)
             if let Some(window) = bucket.get(key).and_then(Value::as_object) {
                 if let Some(used) = window.get("usedPercent").and_then(Value::as_f64) {
                     let rem = (100.0 - used).clamp(0.0, 100.0);
-                    if min_rem.map(|m| rem < m).unwrap_or(true) {
-                        min_rem = Some(rem);
-                        win_label = match window.get("windowDurationMins").and_then(Value::as_i64) {
-                            Some(300) => "5h".to_string(),
-                            Some(10080) => "weekly".to_string(),
-                            Some(m) => format!("{m}m"),
-                            None => key.to_string(),
-                        };
-                        reset_str = reset_label(window.get("resetsAt"));
+                    let mins = window.get("windowDurationMins").and_then(Value::as_i64);
+                    let win = match mins {
+                        Some(300) => "5h".to_string(),
+                        Some(10080) => "weekly".to_string(),
+                        Some(m) => format!("{m}m"),
+                        None => key.to_string(),
+                    };
+                    let reset_str = reset_label(window.get("resetsAt"));
+                    if (mins == Some(300) || (mins.is_none() && key == "primary"))
+                        && min_5h.as_ref().map(|(m, _)| rem < *m).unwrap_or(true)
+                    {
+                        min_5h = Some((rem, reset_str.clone()));
+                    }
+                    if min_any.as_ref().map(|(m, _, _)| rem < *m).unwrap_or(true) {
+                        min_any = Some((rem, win, reset_str));
                     }
                 }
             }
         }
     }
-    (min_rem.map(|p| p.round() as u8), win_label, reset_str)
+    if let Some((rem, reset)) = min_5h {
+        return (Some(rem.round() as u8), "5h".to_string(), reset);
+    }
+    match min_any {
+        Some((rem, win, reset)) => (Some(rem.round() as u8), win, reset),
+        None => (None, String::new(), String::new()),
+    }
 }
 
 pub fn quota_snapshot(provider: &str) -> QuotaSnapshot {
@@ -437,8 +456,8 @@ mod tests {
             ]
         })];
         let (agy_pct, agy_win, _) = parse_antigravity_remaining_pct(&agy_groups);
-        assert_eq!(agy_pct, Some(42));
-        assert_eq!(agy_win, "weekly");
+        assert_eq!(agy_pct, Some(84));
+        assert_eq!(agy_win, "5h");
 
         let codex_payload = json!({
             "rateLimitsByLimitId": {
@@ -449,7 +468,18 @@ mod tests {
             }
         });
         let (codex_pct, codex_win, _) = parse_codex_remaining_pct(&codex_payload);
-        assert_eq!(codex_pct, Some(35));
-        assert_eq!(codex_win, "weekly");
+        assert_eq!(codex_pct, Some(82));
+        assert_eq!(codex_win, "5h");
+
+        let weekly_only = json!({
+            "rateLimitsByLimitId": {
+                "codex": {
+                    "secondary": {"usedPercent": 65.4, "windowDurationMins": 10080}
+                }
+            }
+        });
+        let (w_pct, w_win, _) = parse_codex_remaining_pct(&weekly_only);
+        assert_eq!(w_pct, Some(35));
+        assert_eq!(w_win, "weekly");
     }
 }
