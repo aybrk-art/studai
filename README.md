@@ -147,3 +147,38 @@ cargo build --release --manifest-path src-tauri/Cargo.toml
 
 Released under the [MIT License](LICENSE) — free to use, modify, and contribute.
 
+---
+
+## FAQ
+
+### Can I use Claude Code and Codex together?
+
+Yes. Sign in to both official CLIs and assign each one to a different agent in Studai. For example, you can have Codex implement a feature and Claude Code review the resulting diff.
+
+### Can I use my existing AI subscriptions?
+
+Yes, if your plan includes access to the provider's CLI. Studai uses your existing CLI sessions, and each provider's usage limits still apply.
+
+### Is there a desktop GUI for Codex and Claude Code?
+
+Yes. Studai lets you choose a project folder, configure agents, send prompts, and review changes in one window. The official CLIs run in the background.
+
+### Can multiple AI coding agents work on the same project?
+
+Yes. Agents can share a project folder and pass summaries and lists of changed files to the next agent. Studai queues tasks that need to write to the same workspace so only one edits it at a time.
+
+### Does Studai require API keys?
+
+No. For subscription-based use, sign in through each provider's official CLI. You don't need to enter API keys in Studai.
+
+### Is Studai an open-source AI agent orchestrator?
+
+Yes. Studai is available under the [MIT License](LICENSE). Its orchestrator breaks a request into tasks, assigns them to specialist agents, and combines their results.
+
+### Does Studai work on Windows?
+
+Yes. Studai supports 64-bit Windows 10 and 11. You'll need the Microsoft Edge WebView2 Runtime and at least one supported CLI signed in to your account.
+
+### Can I run AI agents in parallel?
+
+Yes. Studai can run up to four workers concurrently on independent tasks. For example, one agent can inspect the backend while another reviews the UI. Tasks that depend on earlier results wait until those results are ready.
