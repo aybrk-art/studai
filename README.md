@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Providers-Codex%20%7C%20Antigravity%20%7C%20Claude%20Code-7DD3FC?style=flat-square" alt="Supported Providers" />
   <img src="https://img.shields.io/badge/Languages-English%20%7C%20T%C3%BCrk%C3%A7e-34D399?style=flat-square" alt="English and Turkish" />
   <img src="https://img.shields.io/badge/License-MIT-FCD34D?style=flat-square" alt="MIT License" />
-  <img src="https://img.shields.io/badge/Version-v0.6.0-A78BFA?style=flat-square" alt="Version v0.6.0" />
+  <img src="https://img.shields.io/badge/Version-v0.6.5-A78BFA?style=flat-square" alt="Version v0.6.5" />
 </p>
 
 ---
@@ -32,8 +32,11 @@
 
 ---
 
-## Key Capabilities (Available Now in v0.6.0)
+## Key Capabilities (Available Now in v0.6.5)
 
+- **Git Worktree Isolation + Non-Git Snapshot & 1-Click Per-File Diff Review** *(v0.6.5)*: Write-capable tasks inside Git repositories run inside isolated detached Git worktrees; non-Git creative folders (Blender, Roblox, 3D assets) automatically take pre-task snapshots. Overlapping edits are flagged and every changed file can be approved or rolled back individually or in bulk from **Git Diff & Review**.
+- **Human Approval Gates, Execution Receipts & Automatic Secret Redaction** *(v0.6.5)*: Enable per-agent **Approval Gates** to review the exact prompt, permissions, and workspace before any CLI runs (`Approve` / `Deny`). Every specialist run is logged as an auditable local SQLite **Execution Receipt** in **Workflow**, and API keys, JWTs, Bearer tokens, and secret assignments are automatically redacted (`[REDACTED]`) before saving to logs or receipts.
+- **Live 5-Hour Quota % Badges & Opt-In Failover** *(v0.6.5)*: Real-time remaining 5-hour quota badges appear on connected active agents and in **Model Providers** progress bars (hidden for offline/disabled agents, never fabricated). Configure an optional **Main Orchestrator Failover Order** or per-specialist **Fallback Provider** for transparent, logged failover on quota/rate-limit errors (opt-in only — zero silent switching).
 - **Centralized MCP Hub & Per-Agent MCP Scoping** *(v0.6.0)*: Auto-discovers MCP servers across Codex, Antigravity, and Claude Code, lets you add/manage shared `stdio` or `http` servers in one place, and assigns exact MCP servers per agent via checkboxes (saving tool-schema tokens and preventing cross-tool bleed).
 - **Cross-Provider Agent Skills (`SKILL.md`) Library** *(v0.6.0)*: Create, edit, or import standard `agentskills.io` `SKILL.md` playbooks (and auto-discover project/CLI skills) and bind them per agent with quota-friendly progressive disclosure across Codex, Antigravity, and Claude Code.
 - **Multi-Step Pipelines (`depends_on`), Compact Handoffs & 1-Click Cancel** *(v0.6.0)*: Run dependency-aware multi-stage workflows (*Design → Implement → Review → Fix*, with cycle protection and low-token Handoff Envelopes carrying touched files and summaries) and stop any in-flight run with 1 click and clean Windows process-tree termination.
@@ -125,11 +128,13 @@ cargo build --release --manifest-path src-tauri/Cargo.toml
 ├── src-tauri/              # Native Rust + Tauri v2 backend & WebView2 host
 │   ├── src/
 │   │   ├── lib.rs          # Tauri IPC bridge, SQLite storage, CLI manager & native dialogs
-│   │   ├── engine.rs       # CLI adapters, DAG pipeline runner, handoffs, cancellation & policies
+│   │   ├── engine.rs       # CLI adapters, DAG pipeline runner, handoffs, failover & policies
+│   │   ├── workspace_isolation.rs # Detached Git worktrees, non-Git snapshots & diff apply/rollback
+│   │   ├── governance.rs   # Human approval gates, execution receipts & automatic secret redaction
 │   │   ├── mcp_hub.rs      # Centralized MCP Hub discovery & per-agent server scoping
 │   │   ├── skills_hub.rs   # Cross-provider SKILL.md library & progressive-disclosure injector
 │   │   ├── model_catalog.rs# Codex stdio JSON-RPC & Antigravity model discovery
-│   │   ├── account_status.rs # CLI version & subscription quota reader
+│   │   ├── account_status.rs # CLI version & 5h subscription quota telemetry reader
 │   │   ├── antigravity_manager.rs # Ephemeral localhost MCP delegation server
 │   │   └── settings.rs     # Atomic v0.1 -> v0.2 JSON agent configuration
 │   ├── build.rs            # Embeds local UI & fonts directly into Studai.exe

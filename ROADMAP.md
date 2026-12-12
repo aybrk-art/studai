@@ -2,6 +2,14 @@
 
 Milestones are ordered by real-world user impact, safety, Windows-native differentiation, and technical dependency.
 
+## Shipped · v0.6.5 (Worktree/Snapshot Isolation, Approval Gates & Live 5h Quota Failover)
+
+- **Git Worktree Isolation + Non-Git Snapshot & 1-Click Per-File Diff Review**: Write-capable tasks inside Git repositories execute in isolated Windows-safe detached Git worktrees; non-Git creative workspaces (Blender, Roblox, 3D/asset folders) take lightweight pre-task snapshots. Overlapping edits are flagged automatically, and users can Approve or Rollback per file or in bulk from the **Git Diff & Review** screen.
+- **Human Approval Gates, Execution Receipts & Automatic Secret Redaction**: Optional per-agent confirmation gates (`require_approval`) pause execution before launching the CLI so the user can inspect the exact prompt, permissions, and workspace before clicking **Approve** or **Deny**. Every specialist run writes an auditable SQLite **Execution Receipt** (visible in **Workflow**), and API keys, JWTs, Bearer tokens, and secret assignments are deterministically redacted (`[REDACTED]`) before saving to logs, tasks, or receipts.
+- **Live 5-Hour Quota % Badges, Specialist Fallback & Main Orchestrator Failover Order**: Live remaining 5-hour quota percentages (preferring 5h windows, never fabricating numbers or showing badges for offline/disabled agents) appear in the top orchestrator chip, right agent cards, and **Model Providers** progress bars. Users can opt into an explicit **Main Orchestrator Failover Order** and per-specialist **Fallback Provider** for transparent, logged failover on quota/rate-limit errors (disabled by default — zero silent switching).
+
+---
+
 ## Shipped · v0.6.0 (Per-Agent MCP Hub, Agent Skills & Multi-Step Pipelines)
 
 - **Centralized MCP Hub & Per-Agent Server Scoping**: Auto-discovers existing MCP servers across `codex`, `agy`, and `claude`, manages `stdio`/`http` servers in one unified Studai screen, and restricts each specialist via per-agent checkboxes using official CLI flags (`Claude --mcp-config --strict-mcp-config`, `Antigravity` scoped `mcp(<server>/*)`, `Codex` per-agent TOML overrides). Replaced Claude `--safe-mode` when MCP is off so skills and `CLAUDE.md` stay intact.
@@ -30,17 +38,9 @@ Milestones are ordered by real-world user impact, safety, Windows-native differe
 
 ---
 
-## Next · v0.7.0 (Safe Isolation, Approval Gates, Quota Intelligence & Studio Presets)
+## Next · v0.7.0 (Studio Presets, Drag-and-Drop & Token Efficiency)
 
-4. **Git Worktree Isolation + Non-Git Creative Snapshot / Rollback**:
-   - For Git repositories: pin the Git root and base commit, run write-capable tasks in isolated Windows-safe Git worktrees/branches (handling long paths and NTFS locking cleanly), detect overlapping edits, and offer 1-click per-file Diff Approve / Rollback.
-   - For non-Git creative workspaces (e.g., Blender `.blend`, Roblox, 3D/asset folders): provide lightweight pre-task file snapshots and 1-click rollback so non-coding studios get the same safety net.
-5. **Human Approval Gates & Execution Receipts**:
-   - Optional confirmation checkpoints before destructive file writes, shell commands, or external MCP mutations, paired with an auditable local receipt trail and automatic secret redaction in logs.
-6. **Quota-Aware Smart Routing & User-Defined Orchestrator Failover**:
-   - Periodically cache provider quota usage (`%`) and display live badges in the sidebar; surface proactive warnings when a provider nears its limit and route to a user-configured backup agent upon approval.
-   - Allow an explicit Main Orchestrator fallback order (e.g., `Codex -> Antigravity -> Claude Code`) so work continues transparently if the primary orchestrator hits a quota or session error.
-7. **1-Click Studio Presets & Drag-and-Drop Agent Organization**:
+1. **1-Click Studio Presets & Drag-and-Drop Agent Organization** *(Deferred until core orchestration stabilizes)*:
    - Ship instant starter team presets (*Full-Stack Web Studio*, *Roblox Game Studio*, *3D / Blender Creative Studio*) with pre-filled roles, expertise tags, and permission defaults.
    - Reorder specialist cards via drag-and-drop, promote any specialist to Main Orchestrator by dragging, and move agents between active and disabled groups.
 
