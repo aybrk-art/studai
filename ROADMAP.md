@@ -59,6 +59,15 @@ Milestones are ordered by real-world user impact, safety, Windows-native differe
 
 ---
 
+## Backlog · Token & Quota Efficiency
+
+- **Diff-Only Pipeline Handoffs**: Automatically attach bounded `git diff` hunks to Review/Fix handoff envelopes so downstream specialists inspect only changed lines instead of re-reading entire files.
+- **Lightweight Symbol Repo Map (Zero-Bloat)**: Fast, dependency-free Rust scanner extracting file paths, function/struct/class signatures, and line ranges (`.rs`, `.js`, `.ts`, `.py`, `.lua`, `.luau`, `.cs`) so agents jump directly to relevant symbols without scanning whole repositories.
+- **Measurable Context Savings Indicator**: Display honest, exact savings from `compact_history`, compact handoffs, and per-agent MCP scoping (e.g., raw vs. compacted context size and excluded MCP servers).
+- **Opt-In Auto-Effort Scaling**: Keep the user's chosen model strictly intact while optionally letting simple pipeline steps run at `low` reasoning effort and complex steps at `medium`/`high`.
+
+---
+
 ## Future · Streaming, Native Packaging & Scale
 
 - Live streaming responses and session resumption via Codex App Server and Antigravity ACP.
