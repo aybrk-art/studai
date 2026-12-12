@@ -2,11 +2,23 @@
 
 use crate::engine::{executable, provider_env, run_command_timeout, RunOutput};
 use crate::model_catalog::codex_request;
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Local, TimeZone, Utc};
 use chrono_tz::Europe::Istanbul;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
 use tempfile::Builder;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuotaSnapshot {
+    pub provider: String,
+    pub connected: bool,
+    pub remaining_pct: Option<u8>,
+    pub window_label: String,
+    pub reset_hint: String,
+    pub detail: String,
+    pub updated_at: String,
+}
 
 pub fn local_command(provider: &str, args: &[&str]) -> Result<RunOutput, String> {
     let binary = executable(provider)?;
@@ -258,5 +270,186 @@ pub fn status_text(provider: &str) -> Result<String, String> {
         Ok(format!("Claude Code oturumu açık · Plan: {plan}"))
     } else {
         Ok("Claude Code oturumu açık değil · Desteklenen abonelikle etkinleştirilebilir.".to_string())
+    }
+}
+
+pub fn parse_antigravity_remaining_pct(groups: &[Value]) -> (Option<u8>, String, String) {
+    let mut min_pct: Option<f64> = None;
+    let mut win_label = String::new();
+    let mut reset_str = String::new();
+    for group in groups {
+        if let Some(buckets) = group.get("buckets").and_then(Value::as_array) {
+            for bucket in buckets {
+                if let Some(frac) = bucket.get("remaining_fraction").and_then(Value::as_f64) {
+                    let pct = (frac * 100.0).clamp(0.0, 100.0);
+                    if min_pct.map(|m| pct < m).unwrap_or(true) {
+                        min_pct = Some(pct);
+                        win_label = match bucket.get("window").and_then(Value::as_str) {
+                            Some("5h") => "5h".to_string(),
+                            Some("weekly") => "weekly".to_string(),
+                            Some(other) => other.to_string(),
+                            None => String::new(),
+                        };
+                        reset_str = reset_label(bucket.get("reset_time"));
+                    }
+                }
+            }
+        }
+    }
+    (min_pct.map(|p| p.round() as u8), win_label, reset_str)
+}
+
+pub fn parse_codex_remaining_pct(result: &Value) -> (Option<u8>, String, String) {
+    let mut min_rem: Option<f64> = None;
+    let mut win_label = String::new();
+    let mut reset_str = String::new();
+
+    let mut buckets: Vec<&Value> = Vec::new();
+    if let Some(map) = result.get("rateLimitsByLimitId").and_then(Value::as_object) {
+        if let Some(codex) = map.get("codex") {
+            buckets.push(codex);
+        } else {
+            buckets.extend(map.values());
+        }
+    } else if let Some(rl) = result.get("rateLimits") {
+        buckets.push(rl);
+    }
+
+    for bucket in buckets {
+        for key in ["primary", "secondary"] {
+            if let Some(window) = bucket.get(key).and_then(Value::as_object) {
+                if let Some(used) = window.get("usedPercent").and_then(Value::as_f64) {
+                    let rem = (100.0 - used).clamp(0.0, 100.0);
+                    if min_rem.map(|m| rem < m).unwrap_or(true) {
+                        min_rem = Some(rem);
+                        win_label = match window.get("windowDurationMins").and_then(Value::as_i64) {
+                            Some(300) => "5h".to_string(),
+                            Some(10080) => "weekly".to_string(),
+                            Some(m) => format!("{m}m"),
+                            None => key.to_string(),
+                        };
+                        reset_str = reset_label(window.get("resetsAt"));
+                    }
+                }
+            }
+        }
+    }
+    (min_rem.map(|p| p.round() as u8), win_label, reset_str)
+}
+
+pub fn quota_snapshot(provider: &str) -> QuotaSnapshot {
+    let updated_at = Local::now().format("%H:%M:%S").to_string();
+    if provider == "Antigravity" {
+        match antigravity_quota() {
+            Ok(groups) => {
+                let (pct, win, reset) = parse_antigravity_remaining_pct(&groups);
+                QuotaSnapshot {
+                    provider: provider.to_string(),
+                    connected: true,
+                    remaining_pct: pct,
+                    window_label: win,
+                    reset_hint: reset,
+                    detail: "Antigravity session active".to_string(),
+                    updated_at,
+                }
+            }
+            Err(e) => QuotaSnapshot {
+                provider: provider.to_string(),
+                connected: false,
+                remaining_pct: None,
+                window_label: String::new(),
+                reset_hint: String::new(),
+                detail: e,
+                updated_at,
+            },
+        }
+    } else if provider == "Codex" {
+        if let Err(e) = require_plan(provider, false) {
+            return QuotaSnapshot {
+                provider: provider.to_string(),
+                connected: false,
+                remaining_pct: None,
+                window_label: String::new(),
+                reset_hint: String::new(),
+                detail: e,
+                updated_at,
+            };
+        }
+        match codex_request("account/rateLimits/read") {
+            Ok(result) => {
+                let (pct, win, reset) = parse_codex_remaining_pct(&result);
+                QuotaSnapshot {
+                    provider: provider.to_string(),
+                    connected: true,
+                    remaining_pct: pct,
+                    window_label: win,
+                    reset_hint: reset,
+                    detail: "ChatGPT session active".to_string(),
+                    updated_at,
+                }
+            }
+            Err(e) => QuotaSnapshot {
+                provider: provider.to_string(),
+                connected: true,
+                remaining_pct: None,
+                window_label: String::new(),
+                reset_hint: String::new(),
+                detail: e,
+                updated_at,
+            },
+        }
+    } else {
+        match require_plan(provider, false) {
+            Ok(()) => QuotaSnapshot {
+                provider: provider.to_string(),
+                connected: true,
+                remaining_pct: None,
+                window_label: String::new(),
+                reset_hint: String::new(),
+                detail: "Claude subscription active".to_string(),
+                updated_at,
+            },
+            Err(e) => QuotaSnapshot {
+                provider: provider.to_string(),
+                connected: false,
+                remaining_pct: None,
+                window_label: String::new(),
+                reset_hint: String::new(),
+                detail: e,
+                updated_at,
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_parse_antigravity_and_codex_remaining_percentages() {
+        let agy_groups = vec![json!({
+            "name": "Gemini",
+            "buckets": [
+                {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.84},
+                {"id": "gemini-weekly", "window": "weekly", "remaining_fraction": 0.42}
+            ]
+        })];
+        let (agy_pct, agy_win, _) = parse_antigravity_remaining_pct(&agy_groups);
+        assert_eq!(agy_pct, Some(42));
+        assert_eq!(agy_win, "weekly");
+
+        let codex_payload = json!({
+            "rateLimitsByLimitId": {
+                "codex": {
+                    "primary": {"usedPercent": 18.0, "windowDurationMins": 300},
+                    "secondary": {"usedPercent": 65.4, "windowDurationMins": 10080}
+                }
+            }
+        });
+        let (codex_pct, codex_win, _) = parse_codex_remaining_pct(&codex_payload);
+        assert_eq!(codex_pct, Some(35));
+        assert_eq!(codex_win, "weekly");
     }
 }

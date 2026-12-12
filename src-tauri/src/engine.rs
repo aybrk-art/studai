@@ -1,6 +1,6 @@
 //! Official CLI adapters and bounded, in-memory task orchestration.
 
-use crate::account_status::require_plan;
+use crate::account_status::{require_plan, QuotaSnapshot};
 use crate::antigravity_manager::manage;
 use crate::mcp_hub::{
     antigravity_extra_mcp_config_json, claude_mcp_config_json, codex_scoped_mcp_args,
@@ -39,6 +39,64 @@ pub fn normalize_effort(raw: &str) -> Result<Option<&'static str>, String> {
         "high" => Ok(Some("high")),
         _ => Err("Düşünme seviyesi geçersiz.".to_string()),
     }
+}
+
+/// Returns true only for quota, rate-limit, capacity, or provider-unavailability errors.
+/// Never triggers failover on user cancellation or approval-gate denial.
+pub fn is_failover_eligible_error(err: &str) -> bool {
+    if err.trim().is_empty() || err == CANCELLED_MSG || err.contains("onaylanmadı") {
+        return false;
+    }
+    let low = err.to_ascii_lowercase();
+    let markers = [
+        "429",
+        "rate limit",
+        "rate_limit",
+        "too many requests",
+        "quota",
+        "kota",
+        "usage limit",
+        "limit reached",
+        "capacity",
+        "overloaded",
+        "exhausted",
+        "503",
+        "service unavailable",
+        "bulunamadı",
+        "oturum",
+    ];
+    markers.iter().any(|m| low.contains(m))
+}
+
+/// Computes the explicit user-configured failover candidates for an agent.
+/// Never invents providers the user did not configure.
+pub fn pick_failover_candidates(
+    agent_id: &str,
+    agent: &Agent,
+    quotas: &BTreeMap<String, QuotaSnapshot>,
+) -> Vec<String> {
+    let raw: Vec<String> = if agent_id == "main" {
+        agent.failover_order.clone()
+    } else if !agent.fallback_provider.is_empty() {
+        vec![agent.fallback_provider.clone()]
+    } else {
+        Vec::new()
+    };
+
+    let mut seen = HashSet::new();
+    let mut usable = Vec::new();
+    let mut deferred = Vec::new();
+    for p in raw {
+        if !PROVIDER_NAMES.contains(&p.as_str()) || p == agent.provider || !seen.insert(p.clone()) {
+            continue;
+        }
+        match quotas.get(&p) {
+            Some(q) if !q.connected || q.remaining_pct == Some(0) => deferred.push(p),
+            _ => usable.push(p),
+        }
+    }
+    usable.extend(deferred);
+    usable
 }
 
 pub fn provider_command(provider: &str) -> Option<&'static str> {
@@ -97,6 +155,10 @@ pub struct Agent {
     pub skills: Vec<String>,
     #[serde(default)]
     pub require_approval: bool,
+    #[serde(default)]
+    pub fallback_provider: String,
+    #[serde(default)]
+    pub failover_order: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -119,6 +181,8 @@ impl Agent {
             mcp_servers: Vec::new(),
             skills: Vec::new(),
             require_approval: false,
+            fallback_provider: String::new(),
+            failover_order: Vec::new(),
         }
     }
 
@@ -136,6 +200,27 @@ impl Agent {
 
     pub fn with_approval(mut self, require_approval: bool) -> Self {
         self.require_approval = require_approval;
+        self
+    }
+
+    pub fn with_failover(mut self, fallback_provider: impl Into<String>, failover_order: Vec<String>) -> Self {
+        let fb = fallback_provider.into();
+        let fb_clean = fb.trim();
+        self.fallback_provider = if PROVIDER_NAMES.contains(&fb_clean) && fb_clean != self.provider {
+            fb_clean.to_string()
+        } else {
+            String::new()
+        };
+        let mut seen = HashSet::new();
+        self.failover_order = failover_order
+            .into_iter()
+            .map(|p| p.trim().to_string())
+            .filter(|p| {
+                PROVIDER_NAMES.contains(&p.as_str())
+                    && p != &self.provider
+                    && seen.insert(p.clone())
+            })
+            .collect();
         self
     }
 
@@ -2342,5 +2427,58 @@ mod tests {
         let evs = events.into_inner().unwrap();
         assert!(evs.iter().any(|e| e.step_id == "design" && e.status == "cancelled"));
         assert!(evs.iter().any(|e| e.step_id == "impl" && e.status == "cancelled"));
+    }
+
+    #[test]
+    fn test_failover_eligibility_and_explicit_user_candidate_ordering() {
+        assert!(is_failover_eligible_error("HTTP 429 rate limit exceeded"));
+        assert!(is_failover_eligible_error("Codex'in ChatGPT plan kotası dolu."));
+        assert!(!is_failover_eligible_error(CANCELLED_MSG));
+        assert!(!is_failover_eligible_error("İşlem kullanıcı tarafından onaylanmadı."));
+        assert!(!is_failover_eligible_error("Syntax error in user file"));
+
+        let mut quotas = BTreeMap::new();
+        quotas.insert(
+            "Claude Code".to_string(),
+            QuotaSnapshot {
+                provider: "Claude Code".to_string(),
+                connected: false,
+                remaining_pct: None,
+                window_label: String::new(),
+                reset_hint: String::new(),
+                detail: String::new(),
+                updated_at: String::new(),
+            },
+        );
+        quotas.insert(
+            "Antigravity".to_string(),
+            QuotaSnapshot {
+                provider: "Antigravity".to_string(),
+                connected: true,
+                remaining_pct: Some(74),
+                window_label: "5h".to_string(),
+                reset_hint: String::new(),
+                detail: String::new(),
+                updated_at: String::new(),
+            },
+        );
+
+        let main = Agent::new("Codex", "", "Ana yönetici", true)
+            .with_failover("", vec!["Claude Code".into(), "Antigravity".into(), "Codex".into()]);
+        // Antigravity is connected so it is prioritized ahead of offline Claude Code; primary Codex is excluded.
+        assert_eq!(
+            pick_failover_candidates("main", &main, &quotas),
+            vec!["Antigravity".to_string(), "Claude Code".to_string()]
+        );
+
+        let worker_no_fb = Agent::new("Codex", "", "Kodlama", true);
+        assert!(pick_failover_candidates("code", &worker_no_fb, &quotas).is_empty());
+
+        let worker_with_fb = Agent::new("Codex", "", "Kodlama", true)
+            .with_failover("Antigravity", vec![]);
+        assert_eq!(
+            pick_failover_candidates("code", &worker_with_fb, &quotas),
+            vec!["Antigravity".to_string()]
+        );
     }
 }

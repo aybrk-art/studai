@@ -234,6 +234,15 @@ const I18N = {
     decisionApproved: "Onaylandı",
     decisionDenied: "Reddedildi",
     secretsRedactedBadge: "Gizli anahtarlar otomatik maskelenir",
+    fallbackLabel: "Yedek sağlayıcı (isteğe bağlı)",
+    fallbackNone: "Yok (kapalı · sessiz geçiş yapılmaz)",
+    fallbackHint:
+      "Yalnızca kota/hız sınırı hatasında bu yedek sağlayıcıya geçer ve sohbet günlüğünde açıkça bildirir.",
+    failoverOrderLabel: "Ana Yönetici Yedekleme Sırası (Failover)",
+    failoverOrderHint:
+      "Ana yönetici kota/hız sınırına ulaşırsa seçili sağlayıcılar sırayla devralır. Hiçbiri seçili değilse otomatik geçiş yapılmaz.",
+    permFallback: "Yedek",
+    quotaRemaining: "Kalan kota",
     toggleThemeBtn: "Açık / koyu tema değiştir",
     langLabel: "Arayüz dili",
     langTr: "Türkçe",
@@ -443,6 +452,15 @@ const I18N = {
     decisionApproved: "Approved",
     decisionDenied: "Denied",
     secretsRedactedBadge: "Secrets auto-redacted",
+    fallbackLabel: "Fallback provider (optional)",
+    fallbackNone: "None (disabled · no silent switching)",
+    fallbackHint:
+      "Only switches to this backup provider on quota/rate-limit errors and logs the switch visibly in the activity feed.",
+    failoverOrderLabel: "Main Orchestrator Failover Order",
+    failoverOrderHint:
+      "If the primary orchestrator hits a quota or rate limit, checked backup providers take over in order. Unchecked = disabled.",
+    permFallback: "Fallback",
+    quotaRemaining: "Remaining quota",
     toggleThemeBtn: "Toggle light / dark theme",
     langLabel: "Interface language",
     langTr: "Türkçe",
@@ -624,6 +642,28 @@ function project() {
   return S.chats.find((c) => c[0] === S.chat)?.[2] || "";
 }
 
+function quotaBadge(provider) {
+  const q = S?.provider_quotas?.[provider];
+  if (!q || q.remaining_pct === null || q.remaining_pct === undefined) return "";
+  const pct = Number(q.remaining_pct);
+  const cls = pct >= 50 ? "qOk" : pct >= 20 ? "qWarn" : "qLow";
+  const tip =
+    t("quotaRemaining") +
+    ": %" +
+    pct +
+    (q.window_label ? " (" + q.window_label + ")" : "") +
+    (q.reset_hint ? " · " + q.reset_hint : "");
+  return (
+    '<span class="quotaPill ' +
+    cls +
+    '" title="' +
+    esc(tip) +
+    '">' +
+    pct +
+    "%</span>"
+  );
+}
+
 function permTags(a) {
   const tags = [];
   if (a.can_write) tags.push(t("permWrite"));
@@ -639,6 +679,8 @@ function permTags(a) {
   }
   if (a.allow_network) tags.push(t("permNet"));
   if (a.require_approval) tags.push(t("permApproval"));
+  if (a.fallback_provider)
+    tags.push(t("permFallback") + "(" + a.fallback_provider + ")");
   const sks = Array.isArray(a.skills) ? a.skills : [];
   if (sks.length === 1) tags.push(t("skillTag") + "(" + sks[0] + ")");
   else if (sks.length > 1) tags.push(t("skillTag") + "(" + sks.length + ")");
@@ -811,6 +853,7 @@ async function render() {
     '</span><span class="chipModel ellipsis">' +
     esc(main.model || main.provider) +
     "</span>" +
+    quotaBadge(main.provider) +
     ico("expand_more");
   const hasMem = Boolean(p && S.project_memories && S.project_memories[p]);
   $("#projectChip").innerHTML =
@@ -1179,7 +1222,9 @@ async function render() {
       dotColor +
       '"></b><span class="cardTitle ellipsis">' +
       esc(a.role) +
-      '</span><span class="tag ' +
+      "</span>" +
+      quotaBadge(a.provider) +
+      '<span class="tag ' +
       tagCls +
       '">' +
       esc(label) +
@@ -1260,7 +1305,9 @@ async function render() {
       esc(dotTitle) +
       '"></b><span class="cardTitle ellipsis">' +
       esc(a.role) +
-      '</span></span><span class="cardMeta ellipsis">' +
+      "</span>" +
+      quotaBadge(a.provider) +
+      '</span><span class="cardMeta ellipsis">' +
       esc(
         a.provider +
           " · " +
@@ -1605,8 +1652,15 @@ async function edit(id) {
           '<div class="checkHint">' +
           esc(t("requireApprovalHint")) +
           "</div>" +
-          "</div>"
-        : "") +
+          "</div>" +
+          '<div class="field"><label for="fallbackProvider">' +
+          esc(t("fallbackLabel")) +
+          '</label><div class="selectWrap"><select id="fallbackProvider"></select>' +
+          ico("expand_more") +
+          '</div><div class="checkHint" style="margin:4px 0 0">' +
+          esc(t("fallbackHint")) +
+          "</div></div>"
+        : '<div id="failoverPicker" class="mcpPicker" style="margin-left:0"></div>') +
       '<div class="actions">' +
       button("save", t("save"), "check", "", "primary") +
       button("refreshModels", t("refreshList"), "refresh", "", "secondaryBtn") +
@@ -1722,11 +1776,73 @@ async function edit(id) {
           "</div>");
   }
 
+  let selectedFallback = a.fallback_provider || "";
+  const selectedFailoverSet = new Set(
+    Array.isArray(a.failover_order) ? a.failover_order : [],
+  );
+  function renderFailoverControls() {
+    const primary = providerSelect.value;
+    const others = (S?.providers || []).filter((p) => p !== primary);
+    const fbSel = $("#fallbackProvider");
+    if (fbSel) {
+      if (selectedFallback === primary) selectedFallback = "";
+      fbSel.innerHTML =
+        '<option value="">' +
+        esc(t("fallbackNone")) +
+        "</option>" +
+        others
+          .map((p) => '<option value="' + esc(p) + '">' + esc(p) + "</option>")
+          .join("");
+      fbSel.value = selectedFallback;
+      fbSel.onchange = () => {
+        selectedFallback = fbSel.value;
+      };
+    }
+    const foBox = $("#failoverPicker");
+    if (foBox) {
+      const ordered = [
+        ...(Array.isArray(a.failover_order) ? a.failover_order : []).filter(
+          (p) => others.includes(p),
+        ),
+        ...others.filter((p) => !(a.failover_order || []).includes(p)),
+      ];
+      foBox.innerHTML =
+        '<div class="mcpPickerHead">' +
+        esc(t("failoverOrderLabel")) +
+        '</div><div class="checkHint" style="margin:0">' +
+        esc(t("failoverOrderHint")) +
+        '</div><div class="mcpChoiceList">' +
+        ordered
+          .map(
+            (p) =>
+              '<label class="mcpChoiceRow"><input type="checkbox" class="failoverChoice" value="' +
+              esc(p) +
+              '"' +
+              (selectedFailoverSet.has(p) ? " checked" : "") +
+              '><span class="ellipsis">' +
+              esc(p) +
+              "</span>" +
+              quotaBadge(p) +
+              "</label>",
+          )
+          .join("") +
+        "</div>";
+      foBox.querySelectorAll(".failoverChoice").forEach((cb) => {
+        cb.onchange = () => {
+          if (cb.checked) selectedFailoverSet.add(cb.value);
+          else selectedFailoverSet.delete(cb.value);
+        };
+      });
+    }
+  }
+  renderFailoverControls();
+
   providerSelect.onchange = () => {
     modelInput.value = "";
     syncModelControls();
     setCatalogOpen(false);
     renderMcpPicker();
+    renderFailoverControls();
     models();
   };
   $("#toggleCatalog").onclick = () => setCatalogOpen(!catalogOpen, false);
@@ -2110,17 +2226,34 @@ function quotas() {
     S.providers
       .map((p, i) => {
         const installed = installedMap[p] !== false;
+        const q = S?.provider_quotas?.[p];
+        const pct =
+          q && q.remaining_pct !== null && q.remaining_pct !== undefined
+            ? Number(q.remaining_pct)
+            : null;
+        const barCls =
+          pct === null ? "" : pct >= 50 ? "qOk" : pct >= 20 ? "qWarn" : "qLow";
         return (
           '<section class="card providerCard"><div class="row"><div class="mcpRowHead"><b>' +
           esc(p) +
           '</b><span class="mcpSourceTag">' +
           esc(installed ? t("cliInstalled") : t("cliMissing")) +
-          '</span></div><div class="mcpRowActions">' +
+          "</span>" +
+          quotaBadge(p) +
+          '</div><div class="mcpRowActions">' +
           (installed
             ? button("cliUpdate", t("updateCli"), "system_update_alt", p, "secondaryBtn") +
               button("login", t("openLogin"), "login", p, "secondaryBtn")
             : button("cliInstall", t("installCli"), "download", p, "primary")) +
-          '</div></div><pre id="q' +
+          "</div></div>" +
+          (pct !== null
+            ? '<div class="quotaMeter"><div class="quotaMeterFill ' +
+              barCls +
+              '" style="width:' +
+              pct +
+              '%"></div></div>'
+            : "") +
+          '<pre id="q' +
           i +
           '">' +
           esc(t("querying")) +
@@ -2288,6 +2421,11 @@ async function act(cmd, val = "") {
         ),
         allow_network: $("#allowNetwork")?.checked ?? false,
         require_approval: $("#requireApproval")?.checked ?? false,
+        fallback_provider: $("#fallbackProvider")?.value ?? "",
+        failover_order: Array.from(
+          document.querySelectorAll("#failoverPicker .failoverChoice:checked"),
+          (el) => el.value,
+        ),
         expertise: $("#expertise")?.value ?? "",
         instructions: $("#instructions")?.value ?? "",
       });

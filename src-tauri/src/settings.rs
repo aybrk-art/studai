@@ -147,6 +147,29 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
             None => false,
             _ => return Err("Ajanın onay kapısı ayarı geçersiz.".to_string()),
         };
+        let fallback_provider = match rec.get("fallback_provider") {
+            Some(Value::String(s)) if key != "main" => {
+                let clean = s.trim();
+                if clean.is_empty() || PROVIDER_NAMES.contains(&clean) {
+                    clean.to_string()
+                } else {
+                    return Err("Ajanın yedek sağlayıcısı geçersiz.".to_string());
+                }
+            }
+            Some(Value::String(_)) | None => String::new(),
+            _ => return Err("Ajanın yedek sağlayıcısı geçersiz.".to_string()),
+        };
+        let failover_order: Vec<String> = match rec.get("failover_order") {
+            Some(Value::Array(arr)) if key == "main" => arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::trim)
+                .filter(|p| PROVIDER_NAMES.contains(p))
+                .map(String::from)
+                .collect(),
+            Some(Value::Array(_)) | None => Vec::new(),
+            _ => return Err("Yönetici yedekleme sırası geçersiz.".to_string()),
+        };
 
         if !PROVIDER_NAMES.contains(&provider.as_str()) {
             return Err("Ajanın sağlayıcısı, modeli veya rolü geçersiz.".to_string());
@@ -160,6 +183,7 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
             Agent::new(provider, model, role, key == "main" || enabled)
                 .with_permissions(can_write, allow_mcp, allow_network)
                 .with_approval(require_approval)
+                .with_failover(fallback_provider, failover_order)
                 .with_profile(expertise, instructions)
                 .with_effort(effort)
                 .with_mcp_servers(mcp_servers)

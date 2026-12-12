@@ -10,12 +10,13 @@ pub mod settings;
 pub mod skills_hub;
 pub mod workspace_isolation;
 
-use account_status::{cli_version, require_plan, status_text};
+use account_status::{cli_version, quota_snapshot, require_plan, status_text, QuotaSnapshot};
 use chrono::Local;
 use engine::{
-    arguments, executable, head_chars, home_dir, invoke, normalize_effort,
-    orchestrate_with_options, provider_env, run_command_timeout, Agent, HistoryMessage,
-    InvokeOptions, TaskEvent, CANCELLED_MSG, CREATE_NEW_CONSOLE, PROVIDER_NAMES,
+    arguments, executable, head_chars, home_dir, invoke, is_failover_eligible_error,
+    normalize_effort, orchestrate_with_options, pick_failover_candidates, provider_env,
+    run_command_timeout, Agent, HistoryMessage, InvokeOptions, TaskEvent, CANCELLED_MSG,
+    CREATE_NEW_CONSOLE, PROVIDER_NAMES,
 };
 use governance::{
     redact_secrets, summarize_for_receipt, ApprovalHub, ApprovalOutcome, ExecutionReceipt,
@@ -64,6 +65,7 @@ struct BridgeInner {
     pending_changes: Vec<PendingChange>,
     pending_approvals: Vec<PendingApproval>,
     provider_ready: BTreeMap<String, bool>,
+    provider_quotas: BTreeMap<String, QuotaSnapshot>,
     attachments: Vec<(String, String)>,
     chat: String,
     close_after_run: bool,
@@ -93,6 +95,7 @@ impl BridgeInner {
             pending_changes: Vec::new(),
             pending_approvals: Vec::new(),
             provider_ready: BTreeMap::new(),
+            provider_quotas: BTreeMap::new(),
             attachments: Vec::new(),
             chat: String::new(),
             close_after_run: false,
@@ -316,6 +319,7 @@ impl BridgeInner {
             "providers": PROVIDER_NAMES,
             "provider_installed": provider_installed,
             "provider_ready": self.provider_ready,
+            "provider_quotas": self.provider_quotas,
             "busy": self.busy,
             "files": files,
             "system": format!("{os_name} {arch_name}"),
@@ -354,10 +358,11 @@ fn spawn_provider_probe(app: AppHandle, state: Arc<AppState>) {
         let app_clone = app.clone();
         let state_clone = Arc::clone(&state);
         thread::spawn(move || {
-            let connected = require_plan(provider, false).is_ok();
+            let snap = quota_snapshot(provider);
             {
                 let mut guard = state_clone.inner.lock().unwrap();
-                guard.provider_ready.insert(provider.to_string(), connected);
+                guard.provider_ready.insert(provider.to_string(), snap.connected);
+                guard.provider_quotas.insert(provider.to_string(), snap);
             }
             emit_changed(&app_clone, "state");
         });
@@ -544,7 +549,7 @@ fn handle_action(
                 )
             };
             let effort_override = normalize_effort(effort_raw)?;
-            let (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, data_dir_snap, history, cancel_flag) = {
+            let (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, data_dir_snap, quotas_snap, history, cancel_flag) = {
                 let mut guard = state.inner.lock().unwrap();
                 if guard.busy.is_some() || text.trim().is_empty() {
                     return Err("Mesaj boş veya bir görev çalışıyor.".to_string());
@@ -598,12 +603,17 @@ fn handle_action(
                 let discovered_mcp_snap = guard.discovered_mcp.clone();
                 let skills_snap = discover_skills(project_dir.as_deref());
                 let data_dir_snap = guard.data_dir.clone();
+                let quotas_snap = guard.provider_quotas.clone();
                 guard.skills = skills_snap.clone();
-                let main_provider = agents_snap
-                    .get("main")
-                    .map(|a| a.provider.as_str())
-                    .unwrap_or("Codex");
-                executable(main_provider)?;
+                let main_agent = agents_snap.get("main");
+                let main_provider = main_agent.map(|a| a.provider.as_str()).unwrap_or("Codex");
+                let has_main_cli = executable(main_provider).is_ok()
+                    || main_agent
+                        .map(|a| a.failover_order.iter().any(|p| executable(p).is_ok()))
+                        .unwrap_or(false);
+                if !has_main_cli {
+                    executable(main_provider)?;
+                }
 
                 let history: Vec<HistoryMessage> = snap["events"]
                     .as_array()
@@ -644,7 +654,7 @@ fn handle_action(
                     "user",
                     &json!({"text": text, "context": question, "files": files}),
                 )?;
-                (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, data_dir_snap, history, cancel_flag)
+                (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, data_dir_snap, quotas_snap, history, cancel_flag)
             };
             emit_changed(app, "state");
 
@@ -827,17 +837,60 @@ fn handle_action(
                             prompt.to_string()
                         };
 
-                        let invoke_res = invoke(
-                            agent,
-                            &effective_prompt,
-                            InvokeOptions {
-                                workspace_dir: effective_dir,
-                                mcp_hub: Some(&mcp_hub_snap),
-                                discovered_mcp: Some(&discovered_mcp_snap),
-                                cancel: Some(cancel_flag.as_ref()),
-                                ..opts
-                            },
-                        );
+                        let failover_candidates =
+                            pick_failover_candidates(aid, agent, &quotas_snap);
+                        let primary_exhausted = quotas_snap
+                            .get(&agent.provider)
+                            .map(|q| q.remaining_pct == Some(0))
+                            .unwrap_or(false);
+
+                        let mut used_provider = agent.provider.clone();
+                        let mut used_model = model_label.clone();
+                        let make_opts = || InvokeOptions {
+                            workspace_dir: effective_dir,
+                            mcp_hub: Some(&mcp_hub_snap),
+                            discovered_mcp: Some(&discovered_mcp_snap),
+                            cancel: Some(cancel_flag.as_ref()),
+                            ..opts
+                        };
+
+                        let mut invoke_res = if primary_exhausted && !failover_candidates.is_empty() {
+                            Err(format!("{} kotası %0 (tükenmiş).", agent.provider))
+                        } else {
+                            invoke(agent, &effective_prompt, make_opts())
+                        };
+
+                        if let Err(ref primary_err) = invoke_res {
+                            if is_failover_eligible_error(primary_err)
+                                && !failover_candidates.is_empty()
+                                && !cancel_flag.load(Ordering::Relaxed)
+                            {
+                                for backup_provider in &failover_candidates {
+                                    record_and_emit(
+                                        "log",
+                                        Value::String(format!(
+                                            "{} · {} kota/hız sınırına ulaştı → kullanıcı yedek sırası ile {} devraldı",
+                                            agent.role, used_provider, backup_provider
+                                        )),
+                                    );
+                                    let mut backup_agent = agent.clone();
+                                    backup_agent.provider = backup_provider.clone();
+                                    backup_agent.model = String::new();
+                                    used_provider = backup_provider.clone();
+                                    used_model = "default".to_string();
+                                    let next_res =
+                                        invoke(&backup_agent, &effective_prompt, make_opts());
+                                    let stop_retry = match &next_res {
+                                        Ok(_) => true,
+                                        Err(e) => !is_failover_eligible_error(e),
+                                    };
+                                    invoke_res = next_res;
+                                    if stop_retry || cancel_flag.load(Ordering::Relaxed) {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
 
                         if let Some(sess) = iso_session {
                             if let Ok(Some(pending)) = finish_isolation(sess, &chat, aid, &agent.role) {
@@ -868,8 +921,8 @@ fn handle_action(
                                 chat: chat.clone(),
                                 agent_id: aid.to_string(),
                                 role: agent.role.clone(),
-                                provider: agent.provider.clone(),
-                                model: model_label,
+                                provider: used_provider,
+                                model: used_model,
                                 permissions: perms_csv,
                                 decision: decision_label,
                                 status: status_str.to_string(),
@@ -1162,6 +1215,30 @@ fn handle_action(
                 let allow_mcp = key != "main" && arg.get("allow_mcp").and_then(Value::as_bool).unwrap_or(false);
                 let allow_network = key != "main" && arg.get("allow_network").and_then(Value::as_bool).unwrap_or(false);
                 let require_approval = key != "main" && arg.get("require_approval").and_then(Value::as_bool).unwrap_or(false);
+                let fallback_provider = if key != "main" {
+                    arg.get("fallback_provider")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim()
+                        .to_string()
+                } else {
+                    String::new()
+                };
+                let failover_order: Vec<String> = if key == "main" {
+                    arg.get("failover_order")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::trim)
+                                .filter(|p| PROVIDER_NAMES.contains(p))
+                                .map(String::from)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 let expertise = if key != "main" {
                     arg.get("expertise").and_then(Value::as_str).unwrap_or("")
                 } else {
@@ -1210,6 +1287,7 @@ fn handle_action(
                 let agent = Agent::new(provider, model, role, enabled)
                     .with_permissions(can_write, allow_mcp, allow_network)
                     .with_approval(require_approval)
+                    .with_failover(fallback_provider, failover_order)
                     .with_profile(expertise, instructions)
                     .with_effort(effort)
                     .with_mcp_servers(mcp_servers)
@@ -1476,10 +1554,12 @@ fn handle_action(
                 };
 
                 if action_owned == "quota" && PROVIDER_NAMES.contains(&provider.as_str()) {
-                    let connected = result.is_ok();
+                    let snap = quota_snapshot(&provider);
+                    let connected = result.is_ok() && snap.connected;
                     {
                         let mut guard = state_clone.inner.lock().unwrap();
                         guard.provider_ready.insert(provider.clone(), connected);
+                        guard.provider_quotas.insert(provider.clone(), snap);
                     }
                     emit_changed(&app_clone, "state");
                 }
@@ -1490,6 +1570,10 @@ fn handle_action(
                 };
                 emit_changed(&app_clone, &message.to_string());
             });
+            Ok(Value::Null)
+        }
+        "refresh_quotas" => {
+            spawn_provider_probe(app.clone(), Arc::clone(state));
             Ok(Value::Null)
         }
         "cli_manage" => {

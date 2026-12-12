@@ -2319,3 +2319,49 @@ select:focus-visible,
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+/* Live Quota % Badges & Meters */
+.quotaPill {
+  font:
+    600 10px/14px "Mono",
+    monospace;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+}
+.quotaPill.qOk {
+  background: rgba(34, 197, 94, 0.14);
+  color: var(--green);
+}
+.quotaPill.qWarn {
+  background: rgba(245, 158, 11, 0.16);
+  color: var(--amber, #f59e0b);
+}
+.quotaPill.qLow {
+  background: rgba(239, 68, 68, 0.16);
+  color: var(--red);
+}
+.quotaMeter {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--lowest);
+  overflow: hidden;
+  margin: 8px 0 4px;
+}
+.quotaMeterFill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+.quotaMeterFill.qOk {
+  background: var(--green);
+}
+.quotaMeterFill.qWarn {
+  background: var(--amber, #f59e0b);
+}
+.quotaMeterFill.qLow {
+  background: var(--red);
+}
