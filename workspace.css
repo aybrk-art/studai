@@ -1184,6 +1184,25 @@ textarea:focus-visible {
 #send i {
   font-size: 16px;
 }
+#send.stopBtn {
+  background: var(--red);
+  color: #fff;
+}
+#send.stopBtn:hover {
+  background: var(--red);
+  opacity: 0.9;
+}
+.depTag {
+  font:
+    500 10px/14px "Mono",
+    monospace;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--hover);
+  border: 1px solid var(--line-soft);
+  color: var(--muted);
+  flex: none;
+}
 
 /* Right Sidebar (Live Agent Activity) */
 #right {

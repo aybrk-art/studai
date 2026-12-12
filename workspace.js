@@ -86,6 +86,9 @@ const I18N = {
     queued: "Sırada",
     completed: "Tamamlandı",
     failed: "Hata",
+    cancelled: "Durduruldu",
+    skipped: "Atlandı",
+    cancelRun: "Çalışan görevi durdur",
     coordinating: "Koordine ediyor",
     ready: "Hazır",
     offline: "Bağlı değil",
@@ -262,6 +265,9 @@ const I18N = {
     queued: "Queued",
     completed: "Completed",
     failed: "Failed",
+    cancelled: "Cancelled",
+    skipped: "Skipped",
+    cancelRun: "Stop running task",
     coordinating: "Coordinating",
     ready: "Idle",
     offline: "Offline",
@@ -819,7 +825,8 @@ async function render() {
       };
       turns.push(currentTurn);
     } else if (event[0] === "task" && currentTurn) {
-      currentTurn.trace.set(event[1].agent_id, event[1]);
+      const traceKey = event[1].step_id || event[1].agent_id;
+      currentTurn.trace.set(traceKey, event[1]);
       currentTurn.stamp = event[2];
     } else if (event[0] === "assistant") {
       if (currentTurn && !currentTurn.reply) {
@@ -843,24 +850,30 @@ async function render() {
     running: t("running"),
     completed: t("completed"),
     failed: t("failed"),
+    cancelled: t("cancelled"),
+    skipped: t("skipped"),
   };
   const taskClass = {
     queued: "wait",
     running: "run",
     completed: "done",
     failed: "fail",
+    cancelled: "fail",
+    skipped: "wait",
   };
   const taskIcon = {
     queued: "schedule",
     running: "pending",
     completed: "check_circle",
     failed: "error",
+    cancelled: "cancel",
+    skipped: "fast_forward",
   };
 
   function traceBlock(entries) {
     if (!entries.size) return "";
     const providersUsed = new Set(
-      Array.from(entries.keys(), (id) => S.agents[id]?.provider).filter(Boolean),
+      Array.from(entries.values(), (v) => S.agents[v.agent_id]?.provider).filter(Boolean),
     );
     const summaryText =
       providersUsed.size > 1
@@ -875,13 +888,23 @@ async function render() {
       Array.from(entries.values(), (v) => {
         const cls = taskClass[v.status] || "wait";
         const prov = S.agents[v.agent_id]?.provider;
+        const stageName =
+          v.step_id && v.step_id !== v.agent_id
+            ? v.role + " (" + v.step_id + ")"
+            : v.role;
+        const depBadge =
+          Array.isArray(v.depends_on) && v.depends_on.length
+            ? '<span class="depTag">← ' + esc(v.depends_on.join(", ")) + "</span>"
+            : "";
         const detail = (prov ? prov + " · " : "") + v.instruction;
         return (
           '<div class="traceRow">' +
           ico(taskIcon[v.status] || "schedule", cls) +
           "<b>" +
-          esc(v.role) +
-          "</b><span>" +
+          esc(stageName) +
+          "</b>" +
+          depBadge +
+          "<span>" +
           esc(detail) +
           '</span><small class="' +
           cls +
@@ -969,7 +992,15 @@ async function render() {
   $("#files").innerHTML = S.files
     .map((f, i) => button("detach", f + " ×", "attach_file", i))
     .join("");
-  $("#send").disabled = Boolean(S.busy);
+  const sendBtn = $("#send");
+  if (sendBtn) {
+    const busy = Boolean(S.busy);
+    sendBtn.disabled = false;
+    sendBtn.classList.toggle("stopBtn", busy);
+    sendBtn.innerHTML = ico(busy ? "stop" : "arrow_upward");
+    sendBtn.title = busy ? t("cancelRun") : t("sendTitle");
+    sendBtn.setAttribute("aria-label", busy ? t("cancelRun") : t("sendTitle"));
+  }
 
   const runningWorkers = workers.filter(
     ([id]) =>
@@ -2179,8 +2210,15 @@ async function act(cmd, val = "") {
         syncEffortButton();
       }
       break;
+    case "cancel":
+      await rpc("cancel");
+      break;
     case "send":
       {
+        if (S?.busy) {
+          await rpc("cancel");
+          break;
+        }
         const v = $("#prompt").value;
         if (v.trim()) {
           await rpc("send", { text: v, effort: turnEffort });

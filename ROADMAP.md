@@ -2,6 +2,14 @@
 
 Milestones are ordered by real-world user impact, safety, Windows-native differentiation, and technical dependency.
 
+## Shipped · v0.6.0 (Per-Agent MCP Hub, Agent Skills & Multi-Step Pipelines)
+
+- **Centralized MCP Hub & Per-Agent Server Scoping**: Auto-discovers existing MCP servers across `codex`, `agy`, and `claude`, manages `stdio`/`http` servers in one unified Studai screen, and restricts each specialist via per-agent checkboxes using official CLI flags (`Claude --mcp-config --strict-mcp-config`, `Antigravity` scoped `mcp(<server>/*)`, `Codex` per-agent TOML overrides). Replaced Claude `--safe-mode` when MCP is off so skills and `CLAUDE.md` stay intact.
+- **Cross-Provider Agent Skills (`SKILL.md`) Library**: Native `agentskills.io` (`SKILL.md`) library (`~/.studai/skills/`) + auto-discovery across active project (`.agents/skills/`, `.claude/skills/`) and global CLI skill directories, assignable per agent with quota-friendly progressive disclosure across all 3 providers (including read-only specialists).
+- **Multi-Step Pipelines (`depends_on`), Compact Handoffs & 1-Click Cancellation**: Dependency-aware topological wave pipelines (*Design → Implement → Review → Fix*, up to 8 stages, allowing the same specialist across multiple stages, with automatic cycle breaking), low-token **Handoff Envelopes** with touched-file extraction, and 1-click **Stop / Cancel** with Windows process-tree cleanup (`taskkill /T /F`).
+
+---
+
 ## Shipped · v0.5.0 (Smart Routing, Reasoning & Project Memory)
 
 - **Expertise-Based Agent Routing**: Per-agent **expertise tags** (e.g., `blender, 3d, mesh`, `roblox, luau, studio`, `react, css`) and custom short role instructions shared with the orchestrator roster and worker prompts.
@@ -22,23 +30,7 @@ Milestones are ordered by real-world user impact, safety, Windows-native differe
 
 ---
 
-## Next · v0.6.0 (Per-Agent MCP Hub, Agent Skills & Multi-Step Pipelines)
-
-1. **Centralized MCP Hub & Per-Agent Server Scoping**:
-   - Auto-discover MCP servers already configured across `codex`, `agy`, and `claude`, and let users add/manage `stdio` or `http` MCP servers in one unified Studai screen.
-   - Replace all-or-nothing `allow_mcp` with **per-agent server checkboxes** (e.g., only `Blender MCP` for 3D Modeling, only `Roblox Studio MCP` for Roblox, only `Figma MCP` for UI/UX) to cut unused tool-schema token bloat and prevent cross-tool mistakes.
-   - Enforce per-agent scoping using documented official CLI protocols (`Claude --mcp-config --strict-mcp-config`, `Antigravity` scoped `.agents/mcp_config.json` + `mcp(<server>/*)`, `Codex` isolated per-agent config), and replace Claude `--safe-mode` when MCP is disabled so skills and `CLAUDE.md` remain unaffected.
-2. **Cross-Provider Agent Skills (`SKILL.md`) Library**:
-   - Native support for the open **Agent Skills (`agentskills.io` / `SKILL.md`)** standard (`SKILL.md`, `scripts/`, `references/`) stored globally (`~/.studai/skills/`) or per project (`.agents/skills/`).
-   - Assign specific skills to individual agents—including read-only specialists—using **progressive disclosure** (injecting concise metadata first) so the same skill works identically across Codex, Antigravity, and Claude Code without wasting quota.
-3. **Multi-Step Pipelines (`depends_on`), Compact Handoffs & Task Cancellation**:
-   - Upgrade orchestration from single-wave parallel execution to dependency-aware multi-stage pipelines (e.g., *Design → Implement → Code Review → Fix*, capped to prevent runaway loops).
-   - Pass compact **Handoff Envelopes** (structured summary + touched files) between dependent stages instead of re-sending full conversation logs.
-   - Add 1-click **Cancel** for in-flight runs and individual workers with clean Windows process-tree termination.
-
----
-
-## Planned · v0.7.0 (Safe Isolation, Approval Gates, Quota Intelligence & Studio Presets)
+## Next · v0.7.0 (Safe Isolation, Approval Gates, Quota Intelligence & Studio Presets)
 
 4. **Git Worktree Isolation + Non-Git Creative Snapshot / Rollback**:
    - For Git repositories: pin the Git root and base commit, run write-capable tasks in isolated Windows-safe Git worktrees/branches (handling long paths and NTFS locking cleanly), detect overlapping edits, and offer 1-click per-file Diff Approve / Rollback.

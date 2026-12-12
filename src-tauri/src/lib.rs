@@ -32,6 +32,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -44,6 +45,7 @@ use std::os::windows::process::CommandExt;
 struct BridgeInner {
     database: PathBuf,
     busy: Option<String>,
+    cancel_flag: Option<Arc<AtomicBool>>,
     agents: BTreeMap<String, Agent>,
     mcp_hub: BTreeMap<String, McpServer>,
     discovered_mcp: Vec<McpServer>,
@@ -68,6 +70,7 @@ impl BridgeInner {
         let mut bridge = Self {
             database,
             busy: None,
+            cancel_flag: None,
             agents,
             mcp_hub,
             discovered_mcp: Vec::new(),
@@ -291,7 +294,7 @@ fn handle_action(
                 )
             };
             let effort_override = normalize_effort(effort_raw)?;
-            let (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, history) = {
+            let (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, history, cancel_flag) = {
                 let mut guard = state.inner.lock().unwrap();
                 if guard.busy.is_some() || text.trim().is_empty() {
                     return Err("Mesaj boş veya bir görev çalışıyor.".to_string());
@@ -381,14 +384,16 @@ fn handle_action(
                 }
 
                 let files: Vec<String> = guard.attachments.iter().map(|(n, _)| n.clone()).collect();
+                let cancel_flag = Arc::new(AtomicBool::new(false));
                 guard.busy = Some(chat.clone());
+                guard.cancel_flag = Some(Arc::clone(&cancel_flag));
                 guard.attachments.clear();
                 guard.record_event(
                     &chat,
                     "user",
                     &json!({"text": text, "context": question, "files": files}),
                 )?;
-                (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, history)
+                (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, history, cancel_flag)
             };
             emit_changed(app, "state");
 
@@ -410,6 +415,7 @@ fn handle_action(
                     project_memory.as_deref(),
                     &skills_snap,
                     effort_override,
+                    Some(cancel_flag.as_ref()),
                     &|msg| record_and_emit("log", Value::String(msg.to_string())),
                     &|agent, prompt, opts| {
                         invoke(
@@ -418,6 +424,7 @@ fn handle_action(
                             InvokeOptions {
                                 mcp_hub: Some(&mcp_hub_snap),
                                 discovered_mcp: Some(&discovered_mcp_snap),
+                                cancel: Some(cancel_flag.as_ref()),
                                 ..opts
                             },
                         )
@@ -430,6 +437,8 @@ fn handle_action(
                         record_and_emit(
                             "task",
                             json!({
+                                "step_id": ev.step_id,
+                                "depends_on": ev.depends_on,
                                 "agent_id": ev.agent_id,
                                 "status": ev.status,
                                 "instruction": ev.instruction,
@@ -459,6 +468,7 @@ fn handle_action(
                 let should_exit = {
                     let mut guard = state_clone.inner.lock().unwrap();
                     guard.busy = None;
+                    guard.cancel_flag = None;
                     guard.close_after_run
                 };
                 emit_changed(&app_clone, "state");
@@ -466,6 +476,27 @@ fn handle_action(
                     app_clone.exit(0);
                 }
             });
+            Ok(Value::Null)
+        }
+        "cancel" => {
+            let mut active_chat: Option<String> = None;
+            {
+                let guard = state.inner.lock().unwrap();
+                if let Some(ref flag) = guard.cancel_flag {
+                    flag.store(true, Ordering::Relaxed);
+                    active_chat = guard.busy.clone();
+                }
+            }
+            if let Some(chat_id) = active_chat {
+                let guard = state.inner.lock().unwrap();
+                let _ = guard.record_event(
+                    &chat_id,
+                    "log",
+                    &Value::String("Durdurma isteği gönderildi…".to_string()),
+                );
+                drop(guard);
+                emit_changed(app, "state");
+            }
             Ok(Value::Null)
         }
         "chat" => {

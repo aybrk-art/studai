@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Providers-Codex%20%7C%20Antigravity%20%7C%20Claude%20Code-7DD3FC?style=flat-square" alt="Supported Providers" />
   <img src="https://img.shields.io/badge/Languages-English%20%7C%20T%C3%BCrk%C3%A7e-34D399?style=flat-square" alt="English and Turkish" />
   <img src="https://img.shields.io/badge/License-MIT-FCD34D?style=flat-square" alt="MIT License" />
-  <img src="https://img.shields.io/badge/Version-v0.5.0-A78BFA?style=flat-square" alt="Version v0.5.0" />
+  <img src="https://img.shields.io/badge/Version-v0.6.0-A78BFA?style=flat-square" alt="Version v0.6.0" />
 </p>
 
 ---
@@ -32,8 +32,11 @@
 
 ---
 
-## Key Capabilities (Available Now in v0.5.0)
+## Key Capabilities (Available Now in v0.6.0)
 
+- **Centralized MCP Hub & Per-Agent MCP Scoping** *(v0.6.0)*: Auto-discovers MCP servers across Codex, Antigravity, and Claude Code, lets you add/manage shared `stdio` or `http` servers in one place, and assigns exact MCP servers per agent via checkboxes (saving tool-schema tokens and preventing cross-tool bleed).
+- **Cross-Provider Agent Skills (`SKILL.md`) Library** *(v0.6.0)*: Create, edit, or import standard `agentskills.io` `SKILL.md` playbooks (and auto-discover project/CLI skills) and bind them per agent with quota-friendly progressive disclosure across Codex, Antigravity, and Claude Code.
+- **Multi-Step Pipelines (`depends_on`), Compact Handoffs & 1-Click Cancel** *(v0.6.0)*: Run dependency-aware multi-stage workflows (*Design → Implement → Review → Fix*, with cycle protection and low-token Handoff Envelopes carrying touched files and summaries) and stop any in-flight run with 1 click and clean Windows process-tree termination.
 - **Automatic Multi-Agent Orchestration**: Create unlimited specialist agents (e.g., *UI / UX*, *Backend*, *3D Modeling / Blender*, *Roblox / Luau*, *Animation*, *Code Reviewer*). Chat naturally with the Main Orchestrator—it decides which specialists are needed, dispatches tasks in parallel (up to 4 concurrent workers), and merges results cleanly.
 - **Expertise-Based Smart Routing & Custom Role Instructions** *(v0.5.0)*: Assign comma-separated expertise tags (e.g., `blender, 3d, mesh`, `roblox, luau, studio`, `react, css`) and custom short instructions to each specialist so the Main Orchestrator delegates tasks with higher accuracy without manual `@` mentions.
 - **Dynamic Reasoning Effort (`Auto / Low / Medium / High`) & Quota Optimization** *(v0.5.0)*: Set reasoning effort per agent or override it per message directly from the composer bar—mapped to official CLI flags (`Codex -c model_reasoning_effort`, `Antigravity --effort`, `Claude Code --effort`). Deterministic long-thread context compaction shrinks older messages and oversized code blocks to stretch your existing subscriptions with zero extra API calls.
