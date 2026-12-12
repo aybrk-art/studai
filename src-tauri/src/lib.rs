@@ -223,6 +223,11 @@ impl BridgeInner {
             other => other,
         };
 
+        let provider_installed: BTreeMap<&str, bool> = PROVIDER_NAMES
+            .iter()
+            .map(|&p| (p, executable(p).is_ok()))
+            .collect();
+
         Ok(json!({
             "chat": self.chat,
             "chats": chats,
@@ -234,6 +239,7 @@ impl BridgeInner {
             "discovered_mcp": self.discovered_mcp,
             "skills": self.skills,
             "providers": PROVIDER_NAMES,
+            "provider_installed": provider_installed,
             "provider_ready": self.provider_ready,
             "busy": self.busy,
             "files": files,
@@ -270,6 +276,153 @@ fn spawn_mcp_discovery(app: AppHandle, state: Arc<AppState>) {
         }
         emit_changed(&app, "state");
     });
+}
+
+fn manage_provider_cli(provider: &str, mode: &str) -> Result<String, String> {
+    if !PROVIDER_NAMES.contains(&provider) {
+        return Err("Geçersiz sağlayıcı.".to_string());
+    }
+    if mode != "install" && mode != "update" {
+        return Err("Geçersiz CLI işlemi.".to_string());
+    }
+
+    let env_map: HashMap<String, String> = env::vars().collect();
+    let summarize = |out: engine::RunOutput, fallback_ok: &str| -> Result<String, String> {
+        let combined = format!("{}\n{}", out.stdout.trim(), out.stderr.trim()).trim().to_string();
+        if out.status_code != 0 {
+            let detail = if combined.is_empty() {
+                format!("İşlem başarısız (çıkış {}).", out.status_code)
+            } else {
+                engine::tail_chars(&combined, 1200)
+            };
+            return Err(detail);
+        }
+        Ok(if combined.is_empty() {
+            fallback_ok.to_string()
+        } else {
+            engine::tail_chars(&combined, 1200)
+        })
+    };
+
+    let msg = match (provider, mode) {
+        ("Codex", "install") => {
+            let out = run_command_timeout(
+                "npm.cmd",
+                &[
+                    "install".into(),
+                    "-g".into(),
+                    "@openai/codex@latest".into(),
+                ],
+                None,
+                Some(&env_map),
+                None,
+                Duration::from_secs(180),
+            )
+            .map_err(|e| {
+                if e.contains("başlatılamadı") {
+                    "npm bulunamadı. Codex CLI kurulumu için önce Node.js LTS kur (https://nodejs.org veya `winget install OpenJS.NodeJS.LTS`).".to_string()
+                } else {
+                    e
+                }
+            })?;
+            summarize(out, "Codex CLI kuruldu.")?
+        }
+        ("Codex", "update") => {
+            let is_npm = executable("Codex")
+                .map(|p| p.to_ascii_lowercase().contains("node_modules"))
+                .unwrap_or(true);
+            if is_npm {
+                let out = run_command_timeout(
+                    "npm.cmd",
+                    &[
+                        "install".into(),
+                        "-g".into(),
+                        "@openai/codex@latest".into(),
+                    ],
+                    None,
+                    Some(&env_map),
+                    None,
+                    Duration::from_secs(180),
+                )
+                .map_err(|e| {
+                    if e.contains("başlatılamadı") {
+                        "npm bulunamadı. Güncellemek için Node.js / npm gereklidir.".to_string()
+                    } else {
+                        e
+                    }
+                })?;
+                summarize(out, "Codex CLI güncellendi.")?
+            } else {
+                let binary = executable("Codex")?;
+                let out = run_command_timeout(
+                    &binary,
+                    &["update".into()],
+                    None,
+                    Some(&env_map),
+                    None,
+                    Duration::from_secs(120),
+                )?;
+                summarize(out, "Codex CLI güncellendi.")?
+            }
+        }
+        ("Claude Code", "install") => {
+            let out = run_command_timeout(
+                "powershell.exe",
+                &[
+                    "-NoProfile".into(),
+                    "-ExecutionPolicy".into(),
+                    "Bypass".into(),
+                    "-Command".into(),
+                    "irm https://claude.ai/install.ps1 | iex".into(),
+                ],
+                None,
+                Some(&env_map),
+                None,
+                Duration::from_secs(180),
+            )?;
+            summarize(out, "Claude Code CLI kuruldu.")?
+        }
+        ("Claude Code", "update") => {
+            let binary = executable("Claude Code")?;
+            let out = run_command_timeout(
+                &binary,
+                &["update".into()],
+                None,
+                Some(&env_map),
+                None,
+                Duration::from_secs(120),
+            )?;
+            summarize(out, "Claude Code CLI güncellendi.")?
+        }
+        ("Antigravity", "update") => {
+            let binary = executable("Antigravity")?;
+            let out = run_command_timeout(
+                &binary,
+                &["update".into()],
+                None,
+                Some(&env_map),
+                None,
+                Duration::from_secs(120),
+            )?;
+            summarize(out, "Antigravity CLI güncellendi.")?
+        }
+        ("Antigravity", "install") => {
+            #[cfg(windows)]
+            {
+                let _ = Command::new("explorer.exe")
+                    .arg("https://antigravity.google/download")
+                    .spawn();
+            }
+            "Resmi Antigravity indirme sayfası tarayıcıda açıldı (https://antigravity.google/download). Kurulumdan sonra Yenile'ye tıkla.".to_string()
+        }
+        _ => return Err("Desteklenmeyen CLI işlemi.".to_string()),
+    };
+
+    if let Ok(ver) = cli_version(provider) {
+        Ok(format!("{ver}\n{msg}"))
+    } else {
+        Ok(msg)
+    }
 }
 
 fn handle_action(
@@ -982,6 +1135,33 @@ fn handle_action(
                 }
 
                 let message = match result {
+                    Ok(value) => json!({"token": token, "value": value}),
+                    Err(error) => json!({"token": token, "error": error}),
+                };
+                emit_changed(&app_clone, &message.to_string());
+            });
+            Ok(Value::Null)
+        }
+        "cli_manage" => {
+            let arr = arg.as_array().ok_or_else(|| "Geçersiz istek.".to_string())?;
+            let token = arr.first().and_then(Value::as_str).unwrap_or("").to_string();
+            let opts = arr.get(1).and_then(Value::as_object).ok_or_else(|| "Geçersiz istek.".to_string())?;
+            let provider = opts.get("provider").and_then(Value::as_str).unwrap_or("").to_string();
+            let mode = opts.get("mode").and_then(Value::as_str).unwrap_or("update").to_string();
+            if !PROVIDER_NAMES.contains(&provider.as_str()) {
+                return Err("Geçersiz sağlayıcı.".to_string());
+            }
+            let app_clone = app.clone();
+            let state_clone = Arc::clone(state);
+            thread::spawn(move || {
+                let res = manage_provider_cli(&provider, &mode);
+                let connected = require_plan(&provider, false).is_ok();
+                {
+                    let mut guard = state_clone.inner.lock().unwrap();
+                    guard.provider_ready.insert(provider.clone(), connected);
+                }
+                emit_changed(&app_clone, "state");
+                let message = match res {
                     Ok(value) => json!({"token": token, "value": value}),
                     Err(error) => json!({"token": token, "error": error}),
                 };

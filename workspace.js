@@ -143,6 +143,12 @@ const I18N = {
     refreshList: "Listeyi yenile",
     delete: "Sil",
     openLogin: "Giriş aç",
+    installCli: "CLI Kur",
+    updateCli: "CLI Güncelle",
+    installingCli: "CLI kuruluyor… (birkaç saniye sürebilir)",
+    updatingCli: "CLI güncelleniyor…",
+    cliInstalled: "Kurulu",
+    cliMissing: "Kurulu değil",
     querying: "Sorgulanıyor…",
     refresh: "Yenile",
     remove: "Kaldır",
@@ -321,6 +327,12 @@ const I18N = {
     refreshList: "Refresh list",
     delete: "Delete",
     openLogin: "Open login",
+    installCli: "Install CLI",
+    updateCli: "Update CLI",
+    installingCli: "Installing CLI… (this may take a moment)",
+    updatingCli: "Updating CLI…",
+    cliInstalled: "Installed",
+    cliMissing: "Not installed",
     querying: "Checking…",
     refresh: "Refresh",
     remove: "Remove",
@@ -1853,21 +1865,29 @@ function editSkillForm(id = "") {
 }
 
 function quotas() {
+  const installedMap = S?.provider_installed || {};
   modal(
     t("navProviders"),
     S.providers
-      .map(
-        (p, i) =>
-          '<section class="card providerCard"><div class="row"><b>' +
+      .map((p, i) => {
+        const installed = installedMap[p] !== false;
+        return (
+          '<section class="card providerCard"><div class="row"><div class="mcpRowHead"><b>' +
           esc(p) +
-          "</b>" +
-          button("login", t("openLogin"), "login", p, "secondaryBtn") +
-          '</div><pre id="q' +
+          '</b><span class="mcpSourceTag">' +
+          esc(installed ? t("cliInstalled") : t("cliMissing")) +
+          '</span></div><div class="mcpRowActions">' +
+          (installed
+            ? button("cliUpdate", t("updateCli"), "system_update_alt", p, "secondaryBtn") +
+              button("login", t("openLogin"), "login", p, "secondaryBtn")
+            : button("cliInstall", t("installCli"), "download", p, "primary")) +
+          '</div></div><pre id="q' +
           i +
           '">' +
           esc(t("querying")) +
-          "</pre></section>",
-      )
+          "</pre></section>"
+        );
+      })
       .join("") +
       '<div class="actions">' +
       button("providers", t("refresh"), "refresh", "", "secondaryBtn") +
@@ -2147,6 +2167,32 @@ async function act(cmd, val = "") {
       break;
     case "login":
       await rpc("login", val);
+      break;
+    case "cliInstall":
+    case "cliUpdate":
+      {
+        const mode = cmd === "cliInstall" ? "install" : "update";
+        const idx = (S?.providers || []).indexOf(val);
+        const node = idx >= 0 ? $("#q" + idx) : null;
+        if (node) {
+          node.textContent =
+            mode === "install" ? t("installingCli") : t("updatingCli");
+        }
+        try {
+          const out = await job("cli_manage", { provider: val, mode });
+          await render();
+          if (idx >= 0 && $("#q" + idx) === node) {
+            node.textContent = out;
+          }
+          if (mode === "install") quotas();
+        } catch (e) {
+          if (idx >= 0 && $("#q" + idx) === node) {
+            node.textContent = e.message;
+          } else {
+            tell(e.message);
+          }
+        }
+      }
       break;
     case "workflow":
       flow();
