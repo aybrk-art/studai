@@ -2,6 +2,7 @@
 
 pub mod account_status;
 pub mod antigravity_manager;
+pub mod api_providers;
 pub mod engine;
 pub mod governance;
 pub mod mcp_hub;
@@ -11,12 +12,17 @@ pub mod skills_hub;
 pub mod workspace_isolation;
 
 use account_status::{cli_version, quota_snapshot, require_plan, status_text, QuotaSnapshot};
+use api_providers::{
+    api_provider_spec, delete_api_key, has_api_key, is_api_provider, list_api_models,
+    load_api_endpoints, probe_api_provider, save_api_endpoints, save_api_key, saved_api_key_map,
+    validate_base_url, API_PROVIDER_NAMES,
+};
 use chrono::Local;
 use engine::{
     arguments, executable, head_chars, home_dir, invoke, is_failover_eligible_error,
-    normalize_effort, orchestrate_with_options, pick_failover_candidates, provider_env,
-    run_command_timeout, Agent, HistoryMessage, InvokeOptions, TaskEvent, CANCELLED_MSG,
-    CREATE_NEW_CONSOLE, PROVIDER_NAMES,
+    is_known_provider, normalize_effort, orchestrate_with_options, pick_failover_candidates,
+    provider_env, run_command_timeout, Agent, HistoryMessage, InvokeOptions, TaskEvent,
+    CANCELLED_MSG, CREATE_NEW_CONSOLE, PROVIDER_NAMES,
 };
 use governance::{
     redact_secrets, summarize_for_receipt, ApprovalHub, ApprovalOutcome, ExecutionReceipt,
@@ -66,6 +72,8 @@ struct BridgeInner {
     pending_approvals: Vec<PendingApproval>,
     provider_ready: BTreeMap<String, bool>,
     provider_quotas: BTreeMap<String, QuotaSnapshot>,
+    api_endpoints: BTreeMap<String, String>,
+    api_key_saved: BTreeMap<String, bool>,
     attachments: Vec<(String, String)>,
     chat: String,
     close_after_run: bool,
@@ -82,6 +90,8 @@ impl BridgeInner {
         let database = directory.join("workspace.sqlite3");
         let agents = load_agents().unwrap_or_else(|_| settings::default_agents());
         let mcp_hub = load_hub_servers().unwrap_or_default();
+        let api_endpoints = load_api_endpoints();
+        let api_key_saved = saved_api_key_map();
 
         let mut bridge = Self {
             data_dir: directory,
@@ -96,6 +106,8 @@ impl BridgeInner {
             pending_approvals: Vec::new(),
             provider_ready: BTreeMap::new(),
             provider_quotas: BTreeMap::new(),
+            api_endpoints,
+            api_key_saved,
             attachments: Vec::new(),
             chat: String::new(),
             close_after_run: false,
@@ -160,6 +172,44 @@ impl BridgeInner {
         .map_err(|e| format!("Sohbet oluşturulamadı: {e}"))?;
         self.attachments.clear();
         Ok(key)
+    }
+
+    fn delete_chat(&mut self, target: &str) -> Result<(), String> {
+        let clean = target.trim();
+        if clean.is_empty() {
+            return Err("Geçersiz sohbet kimliği.".to_string());
+        }
+        if self.busy.as_deref() == Some(clean) {
+            return Err("Çalışan bir sohbet silinemez. Önce görevi durdur.".to_string());
+        }
+        {
+            let db = self.open_db()?;
+            db.execute("DELETE FROM event WHERE chat=?", params![clean])
+                .map_err(|e| format!("Sohbet olayları silinemedi: {e}"))?;
+            db.execute("DELETE FROM receipt WHERE chat=?", params![clean])
+                .map_err(|e| format!("Sohbet makbuzları silinemedi: {e}"))?;
+            db.execute("DELETE FROM chat WHERE id=?", params![clean])
+                .map_err(|e| format!("Sohbet silinemedi: {e}"))?;
+        }
+        self.pending_changes.retain(|c| c.chat_id != clean);
+        self.pending_approvals.retain(|p| p.chat_id != clean);
+
+        if self.chat == clean {
+            let next_id: Option<String> = self
+                .open_db()
+                .ok()
+                .and_then(|db| {
+                    db.query_row("SELECT id FROM chat ORDER BY rowid DESC LIMIT 1", [], |r| r.get(0))
+                        .ok()
+                });
+            self.chat = match next_id {
+                Some(id) => id,
+                None => self.new_chat("")?,
+            };
+            self.attachments.clear();
+            self.refresh_skills_cache();
+        }
+        Ok(())
     }
 
     fn record_event(&self, chat: &str, kind: &str, value: &Value) -> Result<(), String> {
@@ -302,6 +352,23 @@ impl BridgeInner {
             })
             .unwrap_or_default();
 
+        let api_provider_specs: BTreeMap<&str, Value> = API_PROVIDER_NAMES
+            .iter()
+            .filter_map(|&p| {
+                api_provider_spec(p).map(|s| {
+                    (
+                        p,
+                        json!({
+                            "default_base_url": s.default_base_url,
+                            "requires_key": s.requires_key,
+                            "is_local": s.is_local,
+                            "default_model": s.default_model,
+                        }),
+                    )
+                })
+            })
+            .collect();
+
         Ok(json!({
             "chat": self.chat,
             "chats": chats,
@@ -317,6 +384,10 @@ impl BridgeInner {
             "receipts": receipts,
             "overlapping_files": overlapping_files,
             "providers": PROVIDER_NAMES,
+            "api_providers": API_PROVIDER_NAMES,
+            "api_provider_specs": api_provider_specs,
+            "api_endpoints": self.api_endpoints,
+            "api_key_saved": self.api_key_saved,
             "provider_installed": provider_installed,
             "provider_ready": self.provider_ready,
             "provider_quotas": self.provider_quotas,
@@ -363,6 +434,32 @@ fn spawn_provider_probe(app: AppHandle, state: Arc<AppState>) {
                 let mut guard = state_clone.inner.lock().unwrap();
                 guard.provider_ready.insert(provider.to_string(), snap.connected);
                 guard.provider_quotas.insert(provider.to_string(), snap);
+            }
+            emit_changed(&app_clone, "state");
+        });
+    }
+    let endpoints = {
+        let guard = state.inner.lock().unwrap();
+        guard.api_endpoints.clone()
+    };
+    for &provider in &API_PROVIDER_NAMES {
+        let Some(spec) = api_provider_spec(provider) else { continue };
+        let key_saved = has_api_key(provider);
+        if spec.requires_key && !key_saved {
+            let mut guard = state.inner.lock().unwrap();
+            guard.provider_ready.insert(provider.to_string(), false);
+            guard.api_key_saved.insert(provider.to_string(), false);
+            continue;
+        }
+        let app_clone = app.clone();
+        let state_clone = Arc::clone(&state);
+        let custom_url = endpoints.get(provider).cloned();
+        thread::spawn(move || {
+            let (connected, _) = probe_api_provider(provider, custom_url.as_deref());
+            {
+                let mut guard = state_clone.inner.lock().unwrap();
+                guard.provider_ready.insert(provider.to_string(), connected);
+                guard.api_key_saved.insert(provider.to_string(), key_saved);
             }
             emit_changed(&app_clone, "state");
         });
@@ -549,7 +646,7 @@ fn handle_action(
                 )
             };
             let effort_override = normalize_effort(effort_raw)?;
-            let (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, data_dir_snap, quotas_snap, history, cancel_flag) = {
+            let (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, data_dir_snap, quotas_snap, api_endpoints_snap, history, cancel_flag) = {
                 let mut guard = state.inner.lock().unwrap();
                 if guard.busy.is_some() || text.trim().is_empty() {
                     return Err("Mesaj boş veya bir görev çalışıyor.".to_string());
@@ -604,14 +701,27 @@ fn handle_action(
                 let skills_snap = discover_skills(project_dir.as_deref());
                 let data_dir_snap = guard.data_dir.clone();
                 let quotas_snap = guard.provider_quotas.clone();
+                let api_endpoints_snap = guard.api_endpoints.clone();
                 guard.skills = skills_snap.clone();
                 let main_agent = agents_snap.get("main");
                 let main_provider = main_agent.map(|a| a.provider.as_str()).unwrap_or("Codex");
-                let has_main_cli = executable(main_provider).is_ok()
+                let provider_available = |p: &str| {
+                    if let Some(spec) = api_provider_spec(p) {
+                        !spec.requires_key || has_api_key(p)
+                    } else {
+                        executable(p).is_ok()
+                    }
+                };
+                let has_main = provider_available(main_provider)
                     || main_agent
-                        .map(|a| a.failover_order.iter().any(|p| executable(p).is_ok()))
+                        .map(|a| a.failover_order.iter().any(|p| provider_available(p)))
                         .unwrap_or(false);
-                if !has_main_cli {
+                if !has_main {
+                    if is_api_provider(main_provider) {
+                        return Err(format!(
+                            "{main_provider} için API anahtarı kayıtlı değil. Model Sağlayıcıları ekranından ekle."
+                        ));
+                    }
                     executable(main_provider)?;
                 }
 
@@ -654,7 +764,7 @@ fn handle_action(
                     "user",
                     &json!({"text": text, "context": question, "files": files}),
                 )?;
-                (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, data_dir_snap, quotas_snap, history, cancel_flag)
+                (chat, question, project_dir, project_memory, agents_snap, mcp_hub_snap, discovered_mcp_snap, skills_snap, data_dir_snap, quotas_snap, api_endpoints_snap, history, cancel_flag)
             };
             emit_changed(app, "state");
 
@@ -846,18 +956,19 @@ fn handle_action(
 
                         let mut used_provider = agent.provider.clone();
                         let mut used_model = model_label.clone();
-                        let make_opts = || InvokeOptions {
+                        let make_opts = |prov: &str| InvokeOptions {
                             workspace_dir: effective_dir,
                             mcp_hub: Some(&mcp_hub_snap),
                             discovered_mcp: Some(&discovered_mcp_snap),
                             cancel: Some(cancel_flag.as_ref()),
+                            api_base_url: api_endpoints_snap.get(prov).map(String::as_str),
                             ..opts
                         };
 
                         let mut invoke_res = if primary_exhausted && !failover_candidates.is_empty() {
                             Err(format!("{} kotası %0 (tükenmiş).", agent.provider))
                         } else {
-                            invoke(agent, &effective_prompt, make_opts())
+                            invoke(agent, &effective_prompt, make_opts(&agent.provider))
                         };
 
                         if let Err(ref primary_err) = invoke_res {
@@ -878,8 +989,11 @@ fn handle_action(
                                     backup_agent.model = String::new();
                                     used_provider = backup_provider.clone();
                                     used_model = "default".to_string();
-                                    let next_res =
-                                        invoke(&backup_agent, &effective_prompt, make_opts());
+                                    let next_res = invoke(
+                                        &backup_agent,
+                                        &effective_prompt,
+                                        make_opts(backup_provider),
+                                    );
                                     let stop_retry = match &next_res {
                                         Ok(_) => true,
                                         Err(e) => !is_failover_eligible_error(e),
@@ -1050,6 +1164,14 @@ fn handle_action(
             if exists {
                 guard.chat = target;
             }
+            drop(guard);
+            emit_changed(app, "state");
+            Ok(Value::Null)
+        }
+        "delete_chat" => {
+            let target = arg.as_str().unwrap_or("").to_string();
+            let mut guard = state.inner.lock().unwrap();
+            guard.delete_chat(&target)?;
             drop(guard);
             emit_changed(app, "state");
             Ok(Value::Null)
@@ -1239,7 +1361,7 @@ fn handle_action(
                             arr.iter()
                                 .filter_map(Value::as_str)
                                 .map(str::trim)
-                                .filter(|p| PROVIDER_NAMES.contains(p))
+                                .filter(|p| is_known_provider(p))
                                 .map(String::from)
                                 .collect()
                         })
@@ -1292,14 +1414,22 @@ fn handle_action(
                 if role.is_empty() {
                     return Err("Rol adı gir.".to_string());
                 }
+                if !is_known_provider(&provider) {
+                    return Err("Geçersiz sağlayıcı.".to_string());
+                }
+                let api_only = is_api_provider(&provider);
                 let agent = Agent::new(provider, model, role, enabled)
-                    .with_permissions(can_write, allow_mcp, allow_network)
+                    .with_permissions(
+                        !api_only && can_write,
+                        !api_only && allow_mcp,
+                        !api_only && allow_network,
+                    )
                     .with_approval(require_approval)
                     .with_subagents(can_spawn_subagents)
                     .with_failover(fallback_provider, failover_order)
                     .with_profile(expertise, instructions)
                     .with_effort(effort)
-                    .with_mcp_servers(mcp_servers)
+                    .with_mcp_servers(if api_only { Vec::new() } else { mcp_servers })
                     .with_skills(skills);
                 arguments(&agent)?;
                 updated.insert(key, agent);
@@ -1491,6 +1621,12 @@ fn handle_action(
             } else {
                 HashSet::new()
             };
+            let custom_api_url: Option<String> = if is_api_provider(&provider) {
+                let guard = state.inner.lock().unwrap();
+                guard.api_endpoints.get(&provider).cloned()
+            } else {
+                None
+            };
 
             let app_clone = app.clone();
             let state_clone = Arc::clone(state);
@@ -1500,15 +1636,30 @@ fn handle_action(
                     "models" => {
                         if provider == "Claude Code" {
                             Ok(json!(CLAUDE_ALIASES))
+                        } else if is_api_provider(&provider) {
+                            list_api_models(&provider, custom_api_url.as_deref(), None)
+                                .map(|v| json!(v))
                         } else {
                             list_models(&provider).map(|v| json!(v))
                         }
                     }
-                    "quota" => (|| -> Result<Value, String> {
-                        let ver = cli_version(&provider)?;
-                        let st = status_text(&provider)?;
-                        Ok(Value::String(format!("{ver}\n{st}")))
-                    })(),
+                    "quota" => {
+                        if is_api_provider(&provider) {
+                            let (connected, msg) =
+                                probe_api_provider(&provider, custom_api_url.as_deref());
+                            if connected {
+                                Ok(Value::String(msg))
+                            } else {
+                                Err(msg)
+                            }
+                        } else {
+                            (|| -> Result<Value, String> {
+                                let ver = cli_version(&provider)?;
+                                let st = status_text(&provider)?;
+                                Ok(Value::String(format!("{ver}\n{st}")))
+                            })()
+                        }
+                    }
                     _ => (|| -> Result<Value, String> {
                         if provider.is_empty() || !known_projects.contains(&provider) {
                             return Err("Önce bir proje klasörü seç.".to_string());
@@ -1571,6 +1722,15 @@ fn handle_action(
                         guard.provider_quotas.insert(provider.clone(), snap);
                     }
                     emit_changed(&app_clone, "state");
+                } else if action_owned == "quota" && is_api_provider(&provider) {
+                    let connected = result.is_ok();
+                    let key_saved = has_api_key(&provider);
+                    {
+                        let mut guard = state_clone.inner.lock().unwrap();
+                        guard.provider_ready.insert(provider.clone(), connected);
+                        guard.api_key_saved.insert(provider.clone(), key_saved);
+                    }
+                    emit_changed(&app_clone, "state");
                 }
 
                 let message = match result {
@@ -1579,6 +1739,59 @@ fn handle_action(
                 };
                 emit_changed(&app_clone, &message.to_string());
             });
+            Ok(Value::Null)
+        }
+        "save_api_config" => {
+            let provider = arg.get("provider").and_then(Value::as_str).unwrap_or("").trim().to_string();
+            if !is_api_provider(&provider) {
+                return Err("Geçersiz API sağlayıcısı.".to_string());
+            }
+            let api_key = arg.get("api_key").and_then(Value::as_str).unwrap_or("").trim();
+            let base_url = arg.get("base_url").and_then(Value::as_str).unwrap_or("").trim();
+            if !base_url.is_empty() {
+                validate_base_url(base_url)?;
+            }
+            if !api_key.is_empty() {
+                save_api_key(&provider, api_key)?;
+            }
+            let custom_url_for_probe = {
+                let mut guard = state.inner.lock().unwrap();
+                let mut endpoints = guard.api_endpoints.clone();
+                if base_url.is_empty() {
+                    endpoints.remove(&provider);
+                } else {
+                    endpoints.insert(provider.clone(), base_url.trim_end_matches('/').to_string());
+                }
+                save_api_endpoints(&endpoints)?;
+                guard.api_endpoints = endpoints;
+                guard.api_key_saved.insert(provider.clone(), has_api_key(&provider));
+                guard.api_endpoints.get(&provider).cloned()
+            };
+            emit_changed(app, "state");
+            let app_clone = app.clone();
+            let state_clone = Arc::clone(state);
+            thread::spawn(move || {
+                let (connected, _) = probe_api_provider(&provider, custom_url_for_probe.as_deref());
+                {
+                    let mut guard = state_clone.inner.lock().unwrap();
+                    guard.provider_ready.insert(provider.clone(), connected);
+                }
+                emit_changed(&app_clone, "state");
+            });
+            Ok(Value::Null)
+        }
+        "delete_api_key" => {
+            let provider = arg.as_str().unwrap_or("").trim().to_string();
+            if !is_api_provider(&provider) {
+                return Err("Geçersiz API sağlayıcısı.".to_string());
+            }
+            delete_api_key(&provider)?;
+            {
+                let mut guard = state.inner.lock().unwrap();
+                guard.api_key_saved.insert(provider.clone(), false);
+                guard.provider_ready.insert(provider.clone(), false);
+            }
+            emit_changed(app, "state");
             Ok(Value::Null)
         }
         "refresh_quotas" => {
@@ -1734,4 +1947,39 @@ pub fn run() {
         })
         .run(tauri::generate_context!())
         .expect("AI Studio başlatılırken hata oluştu");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_delete_chat_removes_events_and_recreates_when_empty() {
+        let dir = TempDir::new().unwrap();
+        let mut bridge = BridgeInner::new(dir.path().to_path_buf()).unwrap();
+        let first_id = bridge.chat.clone();
+        bridge
+            .record_event(&first_id, "user", &json!({"text": "hello"}))
+            .unwrap();
+
+        let second_id = bridge.new_chat("").unwrap();
+        bridge.chat = second_id.clone();
+
+        // Busy guard blocks deleting an active running conversation.
+        bridge.busy = Some(second_id.clone());
+        assert!(bridge.delete_chat(&second_id).is_err());
+        bridge.busy = None;
+
+        // Deleting active second chat switches back to first chat.
+        bridge.delete_chat(&second_id).unwrap();
+        assert_eq!(bridge.chat, first_id);
+
+        // Deleting the last remaining chat cleans its events and opens a fresh empty chat.
+        bridge.delete_chat(&first_id).unwrap();
+        assert_ne!(bridge.chat, first_id);
+        let snap = bridge.snapshot().unwrap();
+        assert_eq!(snap["chats"].as_array().unwrap().len(), 1);
+        assert_eq!(snap["events"].as_array().unwrap().len(), 0);
+    }
 }

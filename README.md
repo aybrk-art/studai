@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/Providers-Codex%20%7C%20Antigravity%20%7C%20Claude%20Code-7DD3FC?style=flat-square" alt="Supported Providers" />
   <img src="https://img.shields.io/badge/Languages-English%20%7C%20T%C3%BCrk%C3%A7e-34D399?style=flat-square" alt="English and Turkish" />
   <img src="https://img.shields.io/badge/License-MIT-FCD34D?style=flat-square" alt="MIT License" />
-  <img src="https://img.shields.io/badge/Version-v0.6.5-A78BFA?style=flat-square" alt="Version v0.6.5" />
+  <img src="https://img.shields.io/badge/Version-v0.7.0-A78BFA?style=flat-square" alt="Version v0.7.0" />
 </p>
 
 ---
@@ -32,8 +32,11 @@
 
 ---
 
-## Key Capabilities (Available Now in v0.6.5)
+## Key Capabilities (Available Now in v0.7.0)
 
+- **Opt-In BYO API Keys & Local Models (Windows Credential Manager)** *(v0.7.0)*: Connect **NVIDIA NIM**, **OpenRouter**, **OpenAI API**, **Anthropic API**, **Gemini API**, **Ollama (Local)**, and **LM Studio / vLLM** alongside your CLI subscriptions. API keys are stored exclusively in the **Windows Credential Manager** (never in JSON, SQLite, or logs), `/models` discovery is live, direct API/local agents operate transparently in read-only text/code mode, and CLI subscription agents never silently fall back to paid APIs.
+- **Opt-In Budgeted Subagent Trees (`can_spawn_subagents`)** *(v0.7.0)*: Allow heavy specialist agents to spawn parallel read-only child and grandchild subagents under hard Rust-enforced limits (`max_depth = 2`, `max_children = 3` per node, `max_total = 6`, `low`-effort default), rendered live as an expandable parent-child tree in the right sidebar and chat trace with instant cancel propagation.
+- **1-Click Conversation Management** *(v0.7.0)*: Delete individual conversations directly from the sidebar history (cleaning associated events and receipts cleanly while blocking deletion of active running turns).
 - **Git Worktree Isolation + Non-Git Snapshot & 1-Click Per-File Diff Review** *(v0.6.5)*: Write-capable tasks inside Git repositories run inside isolated detached Git worktrees; non-Git creative folders (Blender, Roblox, 3D assets) automatically take pre-task snapshots. Overlapping edits are flagged and every changed file can be approved or rolled back individually or in bulk from **Git Diff & Review**.
 - **Human Approval Gates, Execution Receipts & Automatic Secret Redaction** *(v0.6.5)*: Enable per-agent **Approval Gates** to review the exact prompt, permissions, and workspace before any CLI runs (`Approve` / `Deny`). Every specialist run is logged as an auditable local SQLite **Execution Receipt** in **Workflow**, and API keys, JWTs, Bearer tokens, and secret assignments are automatically redacted (`[REDACTED]`) before saving to logs or receipts.
 - **Live 5-Hour Quota % Badges & Opt-In Failover** *(v0.6.5)*: Real-time remaining 5-hour quota badges appear on connected active agents and in **Model Providers** progress bars (hidden for offline/disabled agents, never fabricated). Configure an optional **Main Orchestrator Failover Order** or per-specialist **Fallback Provider** for transparent, logged failover on quota/rate-limit errors (opt-in only — zero silent switching).
@@ -131,6 +134,7 @@ cargo build --release --manifest-path src-tauri/Cargo.toml
 │   │   ├── engine.rs       # CLI adapters, DAG pipeline runner, handoffs, failover & policies
 │   │   ├── workspace_isolation.rs # Detached Git worktrees, non-Git snapshots & diff apply/rollback
 │   │   ├── governance.rs   # Human approval gates, execution receipts & automatic secret redaction
+│   │   ├── api_providers.rs # Opt-in BYO API (NVIDIA NIM, OpenRouter, OpenAI, Anthropic, Gemini) & local models (Ollama/LM Studio) + Windows Vault
 │   │   ├── mcp_hub.rs      # Centralized MCP Hub discovery & per-agent server scoping
 │   │   ├── skills_hub.rs   # Cross-provider SKILL.md library & progressive-disclosure injector
 │   │   ├── model_catalog.rs# Codex stdio JSON-RPC & Antigravity model discovery

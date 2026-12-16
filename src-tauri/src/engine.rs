@@ -2,6 +2,7 @@
 
 use crate::account_status::{require_plan, QuotaSnapshot};
 use crate::antigravity_manager::manage;
+use crate::api_providers::{invoke_api, is_api_provider};
 use crate::mcp_hub::{
     antigravity_extra_mcp_config_json, claude_mcp_config_json, codex_scoped_mcp_args,
     is_valid_mcp_name, McpServer,
@@ -30,6 +31,10 @@ pub const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
 
 pub const PROVIDER_NAMES: [&str; 3] = ["Claude Code", "Codex", "Antigravity"];
 pub const EFFORT_LEVELS: [&str; 4] = ["", "low", "medium", "high"];
+
+pub fn is_known_provider(provider: &str) -> bool {
+    PROVIDER_NAMES.contains(&provider) || is_api_provider(provider)
+}
 
 pub fn normalize_effort(raw: &str) -> Result<Option<&'static str>, String> {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -87,7 +92,7 @@ pub fn pick_failover_candidates(
     let mut usable = Vec::new();
     let mut deferred = Vec::new();
     for p in raw {
-        if !PROVIDER_NAMES.contains(&p.as_str()) || p == agent.provider || !seen.insert(p.clone()) {
+        if !is_known_provider(&p) || p == agent.provider || !seen.insert(p.clone()) {
             continue;
         }
         match quotas.get(&p) {
@@ -214,7 +219,7 @@ impl Agent {
     pub fn with_failover(mut self, fallback_provider: impl Into<String>, failover_order: Vec<String>) -> Self {
         let fb = fallback_provider.into();
         let fb_clean = fb.trim();
-        self.fallback_provider = if PROVIDER_NAMES.contains(&fb_clean) && fb_clean != self.provider {
+        self.fallback_provider = if is_known_provider(fb_clean) && fb_clean != self.provider {
             fb_clean.to_string()
         } else {
             String::new()
@@ -224,7 +229,7 @@ impl Agent {
             .into_iter()
             .map(|p| p.trim().to_string())
             .filter(|p| {
-                PROVIDER_NAMES.contains(&p.as_str())
+                is_known_provider(p)
                     && p != &self.provider
                     && seen.insert(p.clone())
             })
@@ -565,6 +570,9 @@ pub fn arguments_with_policy(agent: &Agent, policy: ExecutionPolicy) -> Result<V
     let model = agent.model.trim();
     if !model.is_empty() && !is_valid_model_id(model) {
         return Err("Model kimliği geçersiz.".to_string());
+    }
+    if is_api_provider(&agent.provider) {
+        return Ok(Vec::new());
     }
     let effort = match policy.effort_override {
         Some(e) => normalize_effort(e)?,
@@ -929,6 +937,7 @@ pub struct InvokeOptions<'a> {
     pub discovered_mcp: Option<&'a [McpServer]>,
     pub cancel: Option<&'a AtomicBool>,
     pub is_subagent: bool,
+    pub api_base_url: Option<&'a str>,
 }
 
 impl<'a> Default for InvokeOptions<'a> {
@@ -942,6 +951,7 @@ impl<'a> Default for InvokeOptions<'a> {
             discovered_mcp: None,
             cancel: None,
             is_subagent: false,
+            api_base_url: None,
         }
     }
 }
@@ -961,6 +971,20 @@ impl Drop for ScopedFileGuard {
 }
 
 pub fn invoke(agent: &Agent, prompt: &str, options: InvokeOptions<'_>) -> Result<String, String> {
+    if is_api_provider(&agent.provider) {
+        let model = agent.model.trim();
+        if !model.is_empty() && !is_valid_model_id(model) {
+            return Err("Model kimliği geçersiz.".to_string());
+        }
+        return invoke_api(
+            &agent.provider,
+            model,
+            prompt,
+            options.api_base_url,
+            None,
+            options.cancel,
+        );
+    }
     let has_valid_dir = options.workspace_dir.map(Path::is_dir).unwrap_or(false);
     let effective = ExecutionPolicy {
         allow_write: options.policy.allow_write && has_valid_dir,
@@ -1578,7 +1602,7 @@ where
     let main = agents
         .get("main")
         .ok_or_else(|| "Ana yönetici bulunamadı.".to_string())?;
-    if !PROVIDER_NAMES.contains(&main.provider.as_str()) {
+    if !is_known_provider(&main.provider) {
         return Err("Listeden bir ana yönetici sağlayıcısı seç.".to_string());
     }
 
@@ -1610,14 +1634,15 @@ where
             } else {
                 agent.model.clone()
             };
+            let api_only = is_api_provider(&agent.provider);
             let mut entry = json!({
                 "agent_id": key,
                 "role": role,
                 "provider": agent.provider,
                 "model": model,
-                "can_write": agent.can_write && valid_project.is_some(),
-                "allow_mcp": agent.allow_mcp,
-                "allow_network": agent.allow_network,
+                "can_write": !api_only && agent.can_write && valid_project.is_some(),
+                "allow_mcp": !api_only && agent.allow_mcp,
+                "allow_network": !api_only && agent.allow_network,
             });
             if !agent.expertise.trim().is_empty() {
                 entry["expertise"] = Value::String(head_chars(agent.expertise.trim(), 240));
@@ -1824,6 +1849,7 @@ where
         discovered_mcp: None,
         cancel: ctx.cancel,
         is_subagent: depth > 0,
+        api_base_url: None,
     };
 
     let first_response = (ctx.call)(ctx.agent, &prompt, make_opts())?;
@@ -2097,10 +2123,11 @@ where
                         return;
                     }
                     let agent = &enabled[&spec.agent_id];
+                    let api_only = is_api_provider(&agent.provider);
                     let policy = ExecutionPolicy {
-                        allow_write: agent.can_write && project_dir.map(Path::is_dir).unwrap_or(false),
-                        allow_mcp: agent.allow_mcp,
-                        allow_network: agent.allow_network,
+                        allow_write: !api_only && agent.can_write && project_dir.map(Path::is_dir).unwrap_or(false),
+                        allow_mcp: !api_only && agent.allow_mcp,
+                        allow_network: !api_only && agent.allow_network,
                         effort_override,
                     };
                     let _writer_guard = if policy.allow_write {
@@ -2214,6 +2241,7 @@ where
                             discovered_mcp: None,
                             cancel,
                             is_subagent: false,
+                            api_base_url: None,
                         };
                         call(agent, &worker_prompt, invoke_opts)
                     };

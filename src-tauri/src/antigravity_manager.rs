@@ -194,6 +194,7 @@ where
                 discovered_mcp: None,
                 cancel,
                 is_subagent: false,
+                api_base_url: None,
             },
         );
         stop.store(true, Ordering::Relaxed);

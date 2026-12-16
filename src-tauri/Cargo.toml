@@ -1,6 +1,6 @@
 [package]
 name = "ai-studio"
-version = "0.6.5"
+version = "0.7.0"
 description = "Studai — Local Multi-Agent AI Orchestrator for Windows"
 edition = "2021"
 
@@ -29,3 +29,5 @@ chrono-tz = "0.10"
 tempfile = "3"
 tiny_http = "0.12"
 regex = "1"
+ureq = { version = "2", features = ["json"] }
+keyring = { version = "3", features = ["windows-native"] }

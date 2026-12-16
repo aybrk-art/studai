@@ -2453,3 +2453,85 @@ select:focus-visible,
   font-size: 11px;
   color: var(--muted);
 }
+
+/* BYO API & Local Models */
+.apiConfigGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.apiConfigGrid .field {
+  margin: 0;
+}
+.apiConfigGrid label {
+  font-size: 11px;
+}
+.apiConfigGrid input {
+  font-size: 12px;
+  padding: 6px 8px;
+}
+.mcpSourceTag.vaultOk {
+  background: rgba(34, 197, 94, 0.14);
+  color: var(--green);
+}
+.apiOnlyNotice {
+  font-size: 11.5px;
+  line-height: 1.45;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(56, 189, 248, 0.1);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  color: var(--fg);
+  margin-bottom: 8px;
+}
+.checkRow.isDisabled {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+/* Chat History Row & Delete Action */
+.chatRow {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 4px;
+}
+.chatRow:hover {
+  background: color-mix(in srgb, var(--hover) 70%, transparent);
+}
+.chatRow.active {
+  background: var(--hover);
+}
+.chatRow .chatMain {
+  flex: 1;
+  min-width: 0;
+  background: transparent !important;
+}
+.chatRow.active .chatMain {
+  color: var(--fg);
+}
+.chatRow .chatDel {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  flex: none;
+  justify-content: center;
+  border-radius: 4px;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+.chatRow:hover .chatDel,
+.chatRow.active .chatDel,
+.chatRow .chatDel:focus-visible {
+  opacity: 0.85;
+}
+.chatRow .chatDel:hover {
+  opacity: 1;
+  color: var(--red);
+  background: rgba(239, 68, 68, 0.14);
+}
+.chatRow .chatDel i {
+  font-size: 14px;
+}

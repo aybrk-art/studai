@@ -134,6 +134,7 @@ pub fn redact_secrets(input: &str) -> String {
         return String::new();
     }
     static RE_OPENAI: OnceLock<Regex> = OnceLock::new();
+    static RE_NVIDIA: OnceLock<Regex> = OnceLock::new();
     static RE_GOOGLE: OnceLock<Regex> = OnceLock::new();
     static RE_GITHUB: OnceLock<Regex> = OnceLock::new();
     static RE_AWS: OnceLock<Regex> = OnceLock::new();
@@ -144,6 +145,7 @@ pub fn redact_secrets(input: &str) -> String {
     let re_openai = RE_OPENAI.get_or_init(|| {
         Regex::new(r"\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{16,}\b").unwrap()
     });
+    let re_nvidia = RE_NVIDIA.get_or_init(|| Regex::new(r"\bnvapi-[A-Za-z0-9_-]{16,}\b").unwrap());
     let re_google = RE_GOOGLE.get_or_init(|| Regex::new(r"\bAIza[A-Za-z0-9_-]{25,}\b").unwrap());
     let re_github = RE_GITHUB.get_or_init(|| {
         Regex::new(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b").unwrap()
@@ -163,6 +165,7 @@ pub fn redact_secrets(input: &str) -> String {
     });
 
     let s = re_openai.replace_all(input, "[REDACTED_API_KEY]");
+    let s = re_nvidia.replace_all(&s, "[REDACTED_NVIDIA_KEY]");
     let s = re_google.replace_all(&s, "[REDACTED_GOOGLE_KEY]");
     let s = re_github.replace_all(&s, "[REDACTED_GH_TOKEN]");
     let s = re_aws.replace_all(&s, "[REDACTED_AWS_KEY]");
@@ -192,6 +195,7 @@ mod tests {
     fn test_redact_secrets_masks_all_common_credentials() {
         let sample = concat!(
             "Using key sk-proj-abcdefghijklmnopqrstuvwxyz123456 and ",
+            "nvapi-dummyTestKey0123456789abcdef and ",
             "AIzaSyD-1234567890abcdefghijklmnopqrs, ",
             "token ghp_1234567890abcdefghij1234567890, ",
             "Authorization: Bearer abcdef1234567890.xyz9876543210, ",
@@ -200,11 +204,13 @@ mod tests {
         );
         let out = redact_secrets(sample);
         assert!(!out.contains("sk-proj-"));
+        assert!(!out.contains("nvapi-dummy"));
         assert!(!out.contains("AIzaSyD"));
         assert!(!out.contains("ghp_12345"));
         assert!(!out.contains("abcdef1234567890"));
         assert!(!out.contains("super_secret_value_999"));
         assert!(out.contains("[REDACTED_API_KEY]"));
+        assert!(out.contains("[REDACTED_NVIDIA_KEY]"));
         assert!(out.contains("[REDACTED_GOOGLE_KEY]"));
         assert!(out.contains("[REDACTED_GH_TOKEN]"));
         assert!(out.contains("Bearer [REDACTED_TOKEN]"));

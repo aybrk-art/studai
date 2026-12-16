@@ -36,6 +36,7 @@ const I18N = {
     searchInput: "Sohbet, ajan veya proje ara…",
     noMatches: "Eşleşen sonuç yok.",
     newChat: "Yeni sohbet",
+    deleteChat: "Sohbeti sil",
     navChat: "Sohbet",
     navAgents: "Ajan yönetimi",
     navProviders: "Model sağlayıcıları",
@@ -247,6 +248,22 @@ const I18N = {
     canSpawnSubagentsHint:
       "Büyük görevlerde kendi altında en fazla 3 paralel salt-okunur alt ajan (maks. derinlik 2, toplam 6, düşük efor) çalıştırabilir.",
     subagentTreeTitle: "{n} alt ajan",
+    cliProvidersSection: "Resmi CLI Abonelikleri (Ek API Maliyeti Yok)",
+    apiProvidersSection: "BYO API & Yerel Modeller (İsteğe Bağlı · Windows Kasası)",
+    apiOptGroupCli: "CLI Abonelikleri (Dosya Yazma + MCP)",
+    apiOptGroupByo: "BYO API & Yerel Modeller (Salt-Okunur Metin/Kod)",
+    apiKeyLabel: "API Anahtarı (yalnızca Windows kasasında saklanır)",
+    apiKeyPlaceholderNew: "API anahtarını yapıştır (ör. nvapi-... / sk-...)",
+    apiKeyPlaceholderSaved: "Kasada kayıtlı · Değiştirmek için yenisini yaz",
+    apiBaseUrlLabel: "Base URL (isteğe bağlı · özel port / vLLM)",
+    apiKeySavedBadge: "Anahtar Kasada",
+    apiKeyMissingBadge: "Anahtar Yok",
+    apiLocalBadge: "Yerel Sunucu",
+    apiSaveTest: "Kaydet & Test Et",
+    apiClearKey: "Anahtarı Sil",
+    apiSavedNotice: "Ayar kaydedildi ve bağlantı test ediliyor…",
+    apiOnlyPermNotice:
+      "Doğrudan API ve yerel HTTP modelleri salt-okunur metin/kod modunda çalışır. Dosya yazma ve MCP için CLI sağlayıcılarını (Codex, Antigravity, Claude Code) seç.",
     quotaRemaining: "Kalan kota",
     toggleThemeBtn: "Açık / koyu tema değiştir",
     langLabel: "Arayüz dili",
@@ -260,6 +277,7 @@ const I18N = {
     searchInput: "Search chats, agents, or projects…",
     noMatches: "No matching results.",
     newChat: "New conversation",
+    deleteChat: "Delete conversation",
     navChat: "Workspace chat",
     navAgents: "Agent management",
     navProviders: "Model providers",
@@ -470,6 +488,22 @@ const I18N = {
     canSpawnSubagentsHint:
       "Lets heavy specialists spawn up to 3 parallel read-only child subagents (max depth 2, total cap 6, low effort) under Rust limits.",
     subagentTreeTitle: "{n} subagents",
+    cliProvidersSection: "Official CLI Subscriptions (Zero Extra API Cost)",
+    apiProvidersSection: "BYO API Keys & Local Models (Opt-In · Windows Vault)",
+    apiOptGroupCli: "CLI Subscriptions (File Write + MCP)",
+    apiOptGroupByo: "BYO API & Local Models (Read-Only Text/Code)",
+    apiKeyLabel: "API Key (stored exclusively in Windows Credential Manager)",
+    apiKeyPlaceholderNew: "Paste API key (e.g. nvapi-... / sk-...)",
+    apiKeyPlaceholderSaved: "Saved in Vault · Enter a new key to replace",
+    apiBaseUrlLabel: "Base URL (optional · custom port / vLLM)",
+    apiKeySavedBadge: "Key in Vault",
+    apiKeyMissingBadge: "No Key",
+    apiLocalBadge: "Local Server",
+    apiSaveTest: "Save & Test",
+    apiClearKey: "Clear Key",
+    apiSavedNotice: "Saved securely to Windows Vault — testing connection…",
+    apiOnlyPermNotice:
+      "Direct API and local HTTP models run in read-only text/code mode. Choose an official CLI provider (Codex, Antigravity, Claude Code) for file edits & MCP.",
     quotaRemaining: "Remaining quota",
     toggleThemeBtn: "Toggle light / dark theme",
     langLabel: "Interface language",
@@ -650,6 +684,14 @@ function modal(title, body) {
 
 function project() {
   return S.chats.find((c) => c[0] === S.chat)?.[2] || "";
+}
+
+function isApiProvider(p) {
+  return Array.isArray(S?.api_providers) && S.api_providers.includes(p);
+}
+
+function allProviders() {
+  return [...(S?.providers || []), ...(S?.api_providers || [])];
 }
 
 function quotaBadge(provider) {
@@ -925,17 +967,27 @@ async function render() {
       .join("") || button("folder", t("addFolder"), "create_new_folder");
 
   $("#chats").innerHTML = S.chats
-    .map(([id, title]) =>
-      button(
-        "history",
+    .map(([id, title]) => {
+      const label =
         title === "Yeni sohbet" || title === "New conversation"
           ? t("newChat")
-          : title,
-        "chat_bubble",
-        id,
-        id === S.chat ? "active" : "",
-      ),
-    )
+          : title;
+      return (
+        '<div class="chatRow' +
+        (id === S.chat ? " active" : "") +
+        '">' +
+        button("history", label, "chat_bubble", id, "chatMain") +
+        '<button type="button" class="chatDel" data-c="deleteChat" data-v="' +
+        esc(id) +
+        '" title="' +
+        esc(t("deleteChat")) +
+        '" aria-label="' +
+        esc(t("deleteChat")) +
+        '">' +
+        ico("delete_outline") +
+        "</button></div>"
+      );
+    })
     .join("");
 
   const turns = [];
@@ -1656,7 +1708,18 @@ async function edit(id) {
       '<div class="field"><label for="provider">' +
       esc(t("providerLabel")) +
       '</label><div class="selectWrap"><select id="provider">' +
+      '<optgroup label="' +
+      esc(t("apiOptGroupCli")) +
+      '">' +
       S.providers.map((p) => "<option>" + esc(p) + "</option>").join("") +
+      "</optgroup>" +
+      ((S.api_providers || []).length
+        ? '<optgroup label="' +
+          esc(t("apiOptGroupByo")) +
+          '">' +
+          S.api_providers.map((p) => "<option>" + esc(p) + "</option>").join("") +
+          "</optgroup>"
+        : "") +
       "</select>" +
       ico("expand_more") +
       "</div></div>" +
@@ -1707,6 +1770,9 @@ async function edit(id) {
           '"></textarea></div>' +
           '<div id="skillPicker" class="mcpPicker" style="margin-left:0"></div>' +
           '<div class="permGroup">' +
+          '<div id="apiPermNotice" class="apiOnlyNotice hidden">' +
+          esc(t("apiOnlyPermNotice")) +
+          "</div>" +
           '<label class="checkRow"><input id="enabled" type="checkbox"> ' +
           esc(t("canReceiveTasks")) +
           "</label>" +
@@ -1867,13 +1933,27 @@ async function edit(id) {
           "</div>");
   }
 
+  function syncApiPermissions() {
+    const apiOnly = isApiProvider(providerSelect.value);
+    const notice = $("#apiPermNotice");
+    if (notice) notice.classList.toggle("hidden", !apiOnly);
+    for (const sel of ["#canWrite", "#allowMcp", "#allowNetwork"]) {
+      const cb = $(sel);
+      if (!cb) continue;
+      if (apiOnly) cb.checked = false;
+      cb.disabled = apiOnly;
+      cb.closest("label")?.classList.toggle("isDisabled", apiOnly);
+    }
+    if (apiOnly && $("#mcpPicker")) $("#mcpPicker").classList.add("hidden");
+  }
+
   let selectedFallback = a.fallback_provider || "";
   const selectedFailoverSet = new Set(
     Array.isArray(a.failover_order) ? a.failover_order : [],
   );
   function renderFailoverControls() {
     const primary = providerSelect.value;
-    const others = (S?.providers || []).filter((p) => p !== primary);
+    const others = allProviders().filter((p) => p !== primary);
     const fbSel = $("#fallbackProvider");
     if (fbSel) {
       if (selectedFallback === primary) selectedFallback = "";
@@ -1927,11 +2007,13 @@ async function edit(id) {
     }
   }
   renderFailoverControls();
+  syncApiPermissions();
 
   providerSelect.onchange = () => {
     modelInput.value = "";
     syncModelControls();
     setCatalogOpen(false);
+    syncApiPermissions();
     renderMcpPicker();
     renderFailoverControls();
     models();
@@ -2312,46 +2394,119 @@ function diffReview() {
 
 function quotas() {
   const installedMap = S?.provider_installed || {};
+  const apiProviders = S?.api_providers || [];
+  const apiSpecs = S?.api_provider_specs || {};
+  const apiEndpoints = S?.api_endpoints || {};
+  const apiKeys = S?.api_key_saved || {};
+
+  const cliHtml = S.providers
+    .map((p, i) => {
+      const installed = installedMap[p] !== false;
+      const q = S?.provider_quotas?.[p];
+      const pct =
+        q && q.remaining_pct !== null && q.remaining_pct !== undefined
+          ? Number(q.remaining_pct)
+          : null;
+      const barCls =
+        pct === null ? "" : pct >= 50 ? "qOk" : pct >= 20 ? "qWarn" : "qLow";
+      return (
+        '<section class="card providerCard"><div class="row"><div class="mcpRowHead"><b>' +
+        esc(p) +
+        '</b><span class="mcpSourceTag">' +
+        esc(installed ? t("cliInstalled") : t("cliMissing")) +
+        "</span>" +
+        quotaBadge(p) +
+        '</div><div class="mcpRowActions">' +
+        (installed
+          ? button("cliUpdate", t("updateCli"), "system_update_alt", p, "secondaryBtn") +
+            button("login", t("openLogin"), "login", p, "secondaryBtn")
+          : button("cliInstall", t("installCli"), "download", p, "primary")) +
+        "</div></div>" +
+        (pct !== null
+          ? '<div class="quotaMeter"><div class="quotaMeterFill ' +
+            barCls +
+            '" style="width:' +
+            pct +
+            '%"></div></div>'
+          : "") +
+        '<pre id="q' +
+        i +
+        '">' +
+        esc(t("querying")) +
+        "</pre></section>"
+      );
+    })
+    .join("");
+
+  const apiHtml = apiProviders
+    .map((p, i) => {
+      const spec = apiSpecs[p] || {};
+      const saved = Boolean(apiKeys[p]);
+      const baseVal = apiEndpoints[p] || "";
+      const badgeText = spec.is_local
+        ? t("apiLocalBadge")
+        : saved
+          ? t("apiKeySavedBadge")
+          : t("apiKeyMissingBadge");
+      const badgeCls =
+        spec.is_local || saved ? "mcpSourceTag vaultOk" : "mcpSourceTag";
+      return (
+        '<section class="card providerCard"><div class="row"><div class="mcpRowHead"><b>' +
+        esc(p) +
+        '</b><span class="' +
+        badgeCls +
+        '">' +
+        esc(badgeText) +
+        '</span></div><div class="mcpRowActions">' +
+        button("saveApiConfig", t("apiSaveTest"), "check", String(i), "primary") +
+        (!spec.is_local && saved
+          ? button("deleteApiKey", t("apiClearKey"), "delete", p, "danger")
+          : "") +
+        '</div></div><div class="apiConfigGrid">' +
+        (!spec.is_local
+          ? '<div class="field"><label for="apiKey' +
+            i +
+            '">' +
+            esc(t("apiKeyLabel")) +
+            '</label><input id="apiKey' +
+            i +
+            '" type="password" autocomplete="off" spellcheck="false" placeholder="' +
+            esc(saved ? t("apiKeyPlaceholderSaved") : t("apiKeyPlaceholderNew")) +
+            '"></div>'
+          : "") +
+        '<div class="field"><label for="apiUrl' +
+        i +
+        '">' +
+        esc(t("apiBaseUrlLabel")) +
+        '</label><input id="apiUrl' +
+        i +
+        '" autocomplete="off" spellcheck="false" value="' +
+        esc(baseVal) +
+        '" placeholder="' +
+        esc(spec.default_base_url || "") +
+        '"></div></div><pre id="aq' +
+        i +
+        '">' +
+        esc(
+          spec.requires_key && !saved
+            ? t("apiKeyMissingBadge") + " · " + (spec.default_base_url || "")
+            : t("querying"),
+        ) +
+        "</pre></section>"
+      );
+    })
+    .join("");
+
   modal(
     t("navProviders"),
-    S.providers
-      .map((p, i) => {
-        const installed = installedMap[p] !== false;
-        const q = S?.provider_quotas?.[p];
-        const pct =
-          q && q.remaining_pct !== null && q.remaining_pct !== undefined
-            ? Number(q.remaining_pct)
-            : null;
-        const barCls =
-          pct === null ? "" : pct >= 50 ? "qOk" : pct >= 20 ? "qWarn" : "qLow";
-        return (
-          '<section class="card providerCard"><div class="row"><div class="mcpRowHead"><b>' +
-          esc(p) +
-          '</b><span class="mcpSourceTag">' +
-          esc(installed ? t("cliInstalled") : t("cliMissing")) +
-          "</span>" +
-          quotaBadge(p) +
-          '</div><div class="mcpRowActions">' +
-          (installed
-            ? button("cliUpdate", t("updateCli"), "system_update_alt", p, "secondaryBtn") +
-              button("login", t("openLogin"), "login", p, "secondaryBtn")
-            : button("cliInstall", t("installCli"), "download", p, "primary")) +
-          "</div></div>" +
-          (pct !== null
-            ? '<div class="quotaMeter"><div class="quotaMeterFill ' +
-              barCls +
-              '" style="width:' +
-              pct +
-              '%"></div></div>'
-            : "") +
-          '<pre id="q' +
-          i +
-          '">' +
-          esc(t("querying")) +
-          "</pre></section>"
-        );
-      })
-      .join("") +
+    '<div class="mcpSectionTitle">' +
+      esc(t("cliProvidersSection")) +
+      "</div>" +
+      cliHtml +
+      '<div class="mcpSectionTitle">' +
+      esc(t("apiProvidersSection")) +
+      "</div>" +
+      apiHtml +
       '<div class="actions">' +
       button("providers", t("refresh"), "refresh", "", "secondaryBtn") +
       "</div>",
@@ -2364,6 +2519,18 @@ function quotas() {
       if ($("#q" + i) === node) node.textContent = res;
     } catch (e) {
       if ($("#q" + i) === node) node.textContent = e.message;
+    }
+  });
+  apiProviders.forEach(async (p, i) => {
+    const spec = apiSpecs[p] || {};
+    if (spec.requires_key && !apiKeys[p]) return;
+    const node = $("#aq" + i);
+    if (!node) return;
+    try {
+      const res = await job("quota", p);
+      if ($("#aq" + i) === node) node.textContent = res;
+    } catch (e) {
+      if ($("#aq" + i) === node) node.textContent = e.message;
     }
   });
 }
@@ -2384,6 +2551,9 @@ async function act(cmd, val = "") {
         cmd === "new" ? project() : val,
       );
       closeModal();
+      break;
+    case "deleteChat":
+      await rpc("delete_chat", val);
       break;
     case "unlist":
       await rpc("unlist", val);
@@ -2637,6 +2807,30 @@ async function act(cmd, val = "") {
       break;
     case "login":
       await rpc("login", val);
+      break;
+    case "saveApiConfig":
+      {
+        const idx = Number(val);
+        const provider = (S?.api_providers || [])[idx];
+        if (!provider) break;
+        const keyInput = $("#apiKey" + idx);
+        const urlInput = $("#apiUrl" + idx);
+        const statusNode = $("#aq" + idx);
+        await rpc("save_api_config", {
+          provider,
+          api_key: keyInput ? keyInput.value : "",
+          base_url: urlInput ? urlInput.value : "",
+        });
+        if (keyInput) keyInput.value = "";
+        if (statusNode) statusNode.textContent = t("apiSavedNotice");
+        await render();
+        quotas();
+      }
+      break;
+    case "deleteApiKey":
+      await rpc("delete_api_key", val);
+      await render();
+      quotas();
       break;
     case "cliInstall":
     case "cliUpdate":

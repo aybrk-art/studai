@@ -1,6 +1,9 @@
 //! Read v0.1 preferences and save agent settings atomically.
 
-use crate::engine::{default_agent_specs, default_role_name, home_dir, is_valid_agent_id, Agent, PROVIDER_NAMES};
+use crate::api_providers::is_api_provider;
+use crate::engine::{
+    default_agent_specs, default_role_name, home_dir, is_known_provider, is_valid_agent_id, Agent,
+};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -155,7 +158,7 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
         let fallback_provider = match rec.get("fallback_provider") {
             Some(Value::String(s)) if key != "main" => {
                 let clean = s.trim();
-                if clean.is_empty() || PROVIDER_NAMES.contains(&clean) {
+                if clean.is_empty() || is_known_provider(clean) {
                     clean.to_string()
                 } else {
                     return Err("Ajanın yedek sağlayıcısı geçersiz.".to_string());
@@ -169,30 +172,35 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
                 .iter()
                 .filter_map(Value::as_str)
                 .map(str::trim)
-                .filter(|p| PROVIDER_NAMES.contains(p))
+                .filter(|p| is_known_provider(p))
                 .map(String::from)
                 .collect(),
             Some(Value::Array(_)) | None => Vec::new(),
             _ => return Err("Yönetici yedekleme sırası geçersiz.".to_string()),
         };
 
-        if !PROVIDER_NAMES.contains(&provider.as_str()) {
+        if !is_known_provider(&provider) {
             return Err("Ajanın sağlayıcısı, modeli veya rolü geçersiz.".to_string());
         }
         if role.trim().is_empty() {
             return Err("Ajanın rolü veya etkinlik durumu geçersiz.".to_string());
         }
 
+        let api_only = is_api_provider(&provider);
         agents.insert(
             key.clone(),
             Agent::new(provider, model, role, key == "main" || enabled)
-                .with_permissions(can_write, allow_mcp, allow_network)
+                .with_permissions(
+                    !api_only && can_write,
+                    !api_only && allow_mcp,
+                    !api_only && allow_network,
+                )
                 .with_approval(require_approval)
                 .with_subagents(can_spawn_subagents)
                 .with_failover(fallback_provider, failover_order)
                 .with_profile(expertise, instructions)
                 .with_effort(effort)
-                .with_mcp_servers(mcp_servers)
+                .with_mcp_servers(if api_only { Vec::new() } else { mcp_servers })
                 .with_skills(skills),
         );
     }
