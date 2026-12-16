@@ -712,7 +712,7 @@ fn handle_action(
                         let redacted_prompt = head_chars(&redact_secrets(prompt), 360);
 
                         let mut decision_label = "auto".to_string();
-                        if is_specialist && agent.require_approval {
+                        if is_specialist && !opts.is_subagent && agent.require_approval {
                             let gate_id = Uuid::new_v4().simple().to_string();
                             let slot = state_clone.approvals.register(&gate_id);
                             let ws_str = opts
@@ -920,7 +920,11 @@ fn handle_action(
                                 id: Uuid::new_v4().simple().to_string(),
                                 chat: chat.clone(),
                                 agent_id: aid.to_string(),
-                                role: agent.role.clone(),
+                                role: if opts.is_subagent {
+                                    format!("{} ↳ Subagent", agent.role)
+                                } else {
+                                    agent.role.clone()
+                                },
                                 provider: used_provider,
                                 model: used_model,
                                 permissions: perms_csv,
@@ -949,6 +953,9 @@ fn handle_action(
                             json!({
                                 "step_id": ev.step_id,
                                 "depends_on": ev.depends_on,
+                                "parent_step_id": ev.parent_step_id,
+                                "depth": ev.depth,
+                                "subagent_role": ev.subagent_role,
                                 "agent_id": ev.agent_id,
                                 "status": ev.status,
                                 "instruction": ev.instruction,
@@ -1215,6 +1222,7 @@ fn handle_action(
                 let allow_mcp = key != "main" && arg.get("allow_mcp").and_then(Value::as_bool).unwrap_or(false);
                 let allow_network = key != "main" && arg.get("allow_network").and_then(Value::as_bool).unwrap_or(false);
                 let require_approval = key != "main" && arg.get("require_approval").and_then(Value::as_bool).unwrap_or(false);
+                let can_spawn_subagents = key != "main" && arg.get("can_spawn_subagents").and_then(Value::as_bool).unwrap_or(false);
                 let fallback_provider = if key != "main" {
                     arg.get("fallback_provider")
                         .and_then(Value::as_str)
@@ -1287,6 +1295,7 @@ fn handle_action(
                 let agent = Agent::new(provider, model, role, enabled)
                     .with_permissions(can_write, allow_mcp, allow_network)
                     .with_approval(require_approval)
+                    .with_subagents(can_spawn_subagents)
                     .with_failover(fallback_provider, failover_order)
                     .with_profile(expertise, instructions)
                     .with_effort(effort)

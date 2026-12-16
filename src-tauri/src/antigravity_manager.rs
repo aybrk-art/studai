@@ -193,6 +193,7 @@ where
                 mcp_hub: None,
                 discovered_mcp: None,
                 cancel,
+                is_subagent: false,
             },
         );
         stop.store(true, Ordering::Relaxed);

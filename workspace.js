@@ -242,6 +242,11 @@ const I18N = {
     failoverOrderHint:
       "Ana yönetici kota/hız sınırına ulaşırsa seçili sağlayıcılar sırayla devralır. Hiçbiri seçili değilse otomatik geçiş yapılmaz.",
     permFallback: "Yedek",
+    permSubagents: "Alt-Ajan",
+    canSpawnSubagents: "Alt ajan oluşturabilir (Bütçeli Alt Ajan Ağacı)",
+    canSpawnSubagentsHint:
+      "Büyük görevlerde kendi altında en fazla 3 paralel salt-okunur alt ajan (maks. derinlik 2, toplam 6, düşük efor) çalıştırabilir.",
+    subagentTreeTitle: "{n} alt ajan",
     quotaRemaining: "Kalan kota",
     toggleThemeBtn: "Açık / koyu tema değiştir",
     langLabel: "Arayüz dili",
@@ -460,6 +465,11 @@ const I18N = {
     failoverOrderHint:
       "If the primary orchestrator hits a quota or rate limit, checked backup providers take over in order. Unchecked = disabled.",
     permFallback: "Fallback",
+    permSubagents: "Subagents",
+    canSpawnSubagents: "Can spawn subagents (Budgeted Subagent Tree)",
+    canSpawnSubagentsHint:
+      "Lets heavy specialists spawn up to 3 parallel read-only child subagents (max depth 2, total cap 6, low effort) under Rust limits.",
+    subagentTreeTitle: "{n} subagents",
     quotaRemaining: "Remaining quota",
     toggleThemeBtn: "Toggle light / dark theme",
     langLabel: "Interface language",
@@ -685,6 +695,7 @@ function permTags(a) {
   }
   if (a.allow_network) tags.push(t("permNet"));
   if (a.require_approval) tags.push(t("permApproval"));
+  if (a.can_spawn_subagents) tags.push(t("permSubagents"));
   if (a.fallback_provider)
     tags.push(t("permFallback") + "(" + a.fallback_provider + ")");
   const sks = Array.isArray(a.skills) ? a.skills : [];
@@ -1003,17 +1014,30 @@ async function render() {
       Array.from(entries.values(), (v) => {
         const cls = taskClass[v.status] || "wait";
         const prov = S.agents[v.agent_id]?.provider;
+        const depth = Number(v.depth || 0);
         const stageName =
-          v.step_id && v.step_id !== v.agent_id
-            ? v.role + " (" + v.step_id + ")"
-            : v.role;
+          depth > 0
+            ? "↳ " + (v.subagent_role || v.step_id)
+            : v.step_id && v.step_id !== v.agent_id
+              ? v.role + " (" + v.step_id + ")"
+              : v.role;
         const depBadge =
-          Array.isArray(v.depends_on) && v.depends_on.length
-            ? '<span class="depTag">← ' + esc(v.depends_on.join(", ")) + "</span>"
-            : "";
+          depth > 0
+            ? '<span class="depTag">D' + depth + "</span>"
+            : Array.isArray(v.depends_on) && v.depends_on.length
+              ? '<span class="depTag">← ' + esc(v.depends_on.join(", ")) + "</span>"
+              : "";
         const detail = (prov ? prov + " · " : "") + v.instruction;
+        const rowCls =
+          depth >= 2
+            ? "traceRow traceSub d2"
+            : depth === 1
+              ? "traceRow traceSub d1"
+              : "traceRow";
         return (
-          '<div class="traceRow">' +
+          '<div class="' +
+          rowCls +
+          '">' +
           ico(taskIcon[v.status] || "schedule", cls) +
           "<b>" +
           esc(stageName) +
@@ -1155,9 +1179,10 @@ async function render() {
     sendBtn.setAttribute("aria-label", busy ? t("cancelRun") : t("sendTitle"));
   }
 
+  const rootTasks = tasks.filter((x) => !(Number(x[1].depth || 0) > 0));
   const runningWorkers = workers.filter(
     ([id]) =>
-      tasks.filter((x) => x[1].agent_id === id).at(-1)?.[1]?.status ===
+      rootTasks.filter((x) => x[1].agent_id === id).at(-1)?.[1]?.status ===
       "running",
   ).length;
   const idleWorkers =
@@ -1168,8 +1193,55 @@ async function render() {
     idle: Math.max(0, idleWorkers),
   });
 
+  function subTreeHtml(rootStepId) {
+    if (!rootStepId) return "";
+    const prefix = rootStepId + ".sub";
+    const latest = new Map();
+    for (const ev of tasks) {
+      const v = ev[1];
+      if (v.step_id && v.step_id.startsWith(prefix)) {
+        latest.set(v.step_id, v);
+      }
+    }
+    if (!latest.size) return "";
+    const nodes = Array.from(latest.values());
+    return (
+      '<details class="subTree" open><summary>' +
+      ico("account_tree") +
+      "<span>" +
+      esc(t("subagentTreeTitle", { n: nodes.length })) +
+      "</span>" +
+      ico("expand_more", "chev") +
+      '</summary><div class="subTreeList">' +
+      nodes
+        .map((n) => {
+          const d = Number(n.depth || 1);
+          const cls = taskClass[n.status] || "wait";
+          return (
+            '<div class="subNode d' +
+            Math.min(d, 2) +
+            '">' +
+            ico(taskIcon[n.status] || "schedule", cls) +
+            '<div class="subNodeInfo"><div class="subNodeHead"><b class="ellipsis">' +
+            esc(n.subagent_role || n.step_id) +
+            '</b><span class="depTag">D' +
+            d +
+            '</span><small class="' +
+            cls +
+            '">' +
+            esc(taskText[n.status] || n.status) +
+            '</small></div><div class="subNodeDesc ellipsis">' +
+            esc(n.instruction || "") +
+            "</div></div></div>"
+          );
+        })
+        .join("") +
+      "</div></details>"
+    );
+  }
+
   function card(id, a) {
-    const task = tasks.filter((x) => x[1].agent_id === id).at(-1)?.[1];
+    const task = rootTasks.filter((x) => x[1].agent_id === id).at(-1)?.[1];
     const isMain = id === "main";
     const offline = isOffline(a.provider);
     let label = isMain
@@ -1219,6 +1291,7 @@ async function render() {
       bar =
         '<div class="barTrack"><div class="barFill ' + bCls + '"></div></div>';
     }
+    const tree = !isMain && task?.step_id ? subTreeHtml(task.step_id) : "";
     return (
       '<div class="' +
       cardCls +
@@ -1249,14 +1322,16 @@ async function render() {
         ? '<p class="cardDesc">' + esc(task.instruction) + "</p>"
         : "") +
       bar +
-      "</button></div>"
+      "</button>" +
+      tree +
+      "</div>"
     );
   }
 
   const activeWorkers = [],
     idleWorkersList = [];
   for (const [id, a] of workers) {
-    const task = tasks.filter((x) => x[1].agent_id === id).at(-1)?.[1];
+    const task = rootTasks.filter((x) => x[1].agent_id === id).at(-1)?.[1];
     if (task && ["running", "completed", "failed"].includes(task.status))
       activeWorkers.push([id, a, task]);
     else idleWorkersList.push([id, a, task]);
@@ -1660,6 +1735,12 @@ async function edit(id) {
           '<div class="checkHint">' +
           esc(t("requireApprovalHint")) +
           "</div>" +
+          '<label class="checkRow"><input id="canSpawnSubagents" type="checkbox"> ' +
+          esc(t("canSpawnSubagents")) +
+          "</label>" +
+          '<div class="checkHint">' +
+          esc(t("canSpawnSubagentsHint")) +
+          "</div>" +
           "</div>" +
           '<div class="field"><label for="fallbackProvider">' +
           esc(t("fallbackLabel")) +
@@ -1693,6 +1774,8 @@ async function edit(id) {
   if ($("#allowNetwork")) $("#allowNetwork").checked = Boolean(a.allow_network);
   if ($("#requireApproval"))
     $("#requireApproval").checked = Boolean(a.require_approval);
+  if ($("#canSpawnSubagents"))
+    $("#canSpawnSubagents").checked = Boolean(a.can_spawn_subagents);
   syncModelControls();
 
   const selectedMcpSet = new Set(Array.isArray(a.mcp_servers) ? a.mcp_servers : []);
@@ -2429,6 +2512,7 @@ async function act(cmd, val = "") {
         ),
         allow_network: $("#allowNetwork")?.checked ?? false,
         require_approval: $("#requireApproval")?.checked ?? false,
+        can_spawn_subagents: $("#canSpawnSubagents")?.checked ?? false,
         fallback_provider: $("#fallbackProvider")?.value ?? "",
         failover_order: Array.from(
           document.querySelectorAll("#failoverPicker .failoverChoice:checked"),

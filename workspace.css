@@ -2365,3 +2365,91 @@ select:focus-visible,
 .quotaMeterFill.qLow {
   background: var(--red);
 }
+
+/* Budgeted Subagent Trees */
+.traceRow.traceSub.d1 {
+  padding-left: 18px;
+  border-left: 2px solid var(--line);
+  margin-left: 8px;
+}
+.traceRow.traceSub.d2 {
+  padding-left: 32px;
+  border-left: 2px dashed var(--line);
+  margin-left: 16px;
+}
+.subTree {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+.subTree summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+}
+.subTree summary::-webkit-details-marker {
+  display: none;
+}
+.subTree summary i {
+  font-size: 14px;
+  color: var(--blue);
+}
+.subTree summary .chev {
+  margin-left: auto;
+  color: var(--muted);
+  transition: transform 0.15s ease;
+}
+.subTree:not([open]) summary .chev {
+  transform: rotate(-90deg);
+}
+.subTreeList {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+.subNode {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 5px 7px;
+  border-radius: 6px;
+  background: var(--lowest);
+  border: 1px solid var(--line-soft);
+}
+.subNode.d2 {
+  margin-left: 12px;
+  border-style: dashed;
+}
+.subNode i {
+  font-size: 14px;
+  margin-top: 1px;
+  flex: none;
+}
+.subNodeInfo {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.subNodeHead {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+}
+.subNodeHead small {
+  margin-left: auto;
+  font-size: 10px;
+}
+.subNodeDesc {
+  font-size: 11px;
+  color: var(--muted);
+}

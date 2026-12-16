@@ -147,6 +147,11 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
             None => false,
             _ => return Err("Ajanın onay kapısı ayarı geçersiz.".to_string()),
         };
+        let can_spawn_subagents = match rec.get("can_spawn_subagents") {
+            Some(Value::Bool(b)) => key != "main" && *b,
+            None => false,
+            _ => return Err("Ajanın alt ajan izni geçersiz.".to_string()),
+        };
         let fallback_provider = match rec.get("fallback_provider") {
             Some(Value::String(s)) if key != "main" => {
                 let clean = s.trim();
@@ -183,6 +188,7 @@ pub fn load_agents_from(path: &Path, legacy_path: &Path) -> Result<BTreeMap<Stri
             Agent::new(provider, model, role, key == "main" || enabled)
                 .with_permissions(can_write, allow_mcp, allow_network)
                 .with_approval(require_approval)
+                .with_subagents(can_spawn_subagents)
                 .with_failover(fallback_provider, failover_order)
                 .with_profile(expertise, instructions)
                 .with_effort(effort)

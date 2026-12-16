@@ -156,6 +156,8 @@ pub struct Agent {
     #[serde(default)]
     pub require_approval: bool,
     #[serde(default)]
+    pub can_spawn_subagents: bool,
+    #[serde(default)]
     pub fallback_provider: String,
     #[serde(default)]
     pub failover_order: Vec<String>,
@@ -181,6 +183,7 @@ impl Agent {
             mcp_servers: Vec::new(),
             skills: Vec::new(),
             require_approval: false,
+            can_spawn_subagents: false,
             fallback_provider: String::new(),
             failover_order: Vec::new(),
         }
@@ -200,6 +203,11 @@ impl Agent {
 
     pub fn with_approval(mut self, require_approval: bool) -> Self {
         self.require_approval = require_approval;
+        self
+    }
+
+    pub fn with_subagents(mut self, can_spawn_subagents: bool) -> Self {
+        self.can_spawn_subagents = can_spawn_subagents;
         self
     }
 
@@ -267,9 +275,74 @@ pub struct ExecutionPolicy {
 
 pub const CANCELLED_MSG: &str = "Görev kullanıcı tarafından durduruldu.";
 pub const MAX_PIPELINE_STEPS: usize = 8;
+pub const SUBAGENT_MAX_DEPTH: u8 = 2;
+pub const SUBAGENT_MAX_CHILDREN: usize = 3;
+pub const SUBAGENT_MAX_TOTAL: usize = 6;
 
 pub fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
     cancel.map(|c| c.load(Ordering::Relaxed)).unwrap_or(false)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentRequest {
+    pub role: String,
+    pub task: String,
+}
+
+/// Strictly parses optional subagent spawn requests from untrusted model output.
+/// Enforces max_children, truncates role/task strings, and ignores any permission/provider fields.
+pub fn parse_subagent_requests(raw: &str, max_children: usize) -> Vec<SubagentRequest> {
+    if max_children == 0 {
+        return Vec::new();
+    }
+    static FENCE_START: OnceLock<Regex> = OnceLock::new();
+    static FENCE_END: OnceLock<Regex> = OnceLock::new();
+    let re_start = FENCE_START.get_or_init(|| Regex::new(r"(?i)^```(?:json)?\s*").unwrap());
+    let re_end = FENCE_END.get_or_init(|| Regex::new(r"\s*```$").unwrap());
+
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') && !trimmed.starts_with("```") {
+        return Vec::new();
+    }
+    let clean = re_start.replace(trimmed, "");
+    let clean = re_end.replace(&clean, "");
+    let Ok(val) = serde_json::from_str::<Value>(clean.trim()) else {
+        return Vec::new();
+    };
+    let Some(arr) = val.get("subagents").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (idx, item) in arr.iter().enumerate() {
+        if out.len() >= max_children {
+            break;
+        }
+        let Some(obj) = item.as_object() else { continue };
+        let task = obj
+            .get("task")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if task.is_empty() {
+            continue;
+        }
+        let raw_role = obj
+            .get("role")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("");
+        let role = if raw_role.is_empty() {
+            format!("Subagent {}", idx + 1)
+        } else {
+            head_chars(raw_role, 48)
+        };
+        out.push(SubagentRequest {
+            role,
+            task: head_chars(task, 1200),
+        });
+    }
+    out
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -291,6 +364,12 @@ pub struct TaskEvent {
     pub step_id: String,
     #[serde(default)]
     pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub parent_step_id: Option<String>,
+    #[serde(default)]
+    pub depth: u8,
+    #[serde(default)]
+    pub subagent_role: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -849,6 +928,7 @@ pub struct InvokeOptions<'a> {
     pub mcp_hub: Option<&'a BTreeMap<String, McpServer>>,
     pub discovered_mcp: Option<&'a [McpServer]>,
     pub cancel: Option<&'a AtomicBool>,
+    pub is_subagent: bool,
 }
 
 impl<'a> Default for InvokeOptions<'a> {
@@ -861,6 +941,7 @@ impl<'a> Default for InvokeOptions<'a> {
             mcp_hub: None,
             discovered_mcp: None,
             cancel: None,
+            is_subagent: false,
         }
     }
 }
@@ -1547,6 +1628,9 @@ where
             if !agent.skills.is_empty() {
                 entry["skills"] = json!(agent.skills);
             }
+            if agent.can_spawn_subagents {
+                entry["can_spawn_subagents"] = Value::Bool(true);
+            }
             entry
         })
         .collect();
@@ -1673,6 +1757,208 @@ where
     )
 }
 
+struct SubagentContext<'a, F, L, T> {
+    agent_id: &'a str,
+    agent: &'a Agent,
+    root_role: &'a str,
+    project_dir: Option<&'a Path>,
+    parent_policy: ExecutionPolicy,
+    cancel: Option<&'a AtomicBool>,
+    log: &'a L,
+    call: &'a F,
+    on_task: Option<&'a T>,
+    total_spawned: &'a Mutex<usize>,
+}
+
+fn reserve_subagent_slots(total_spawned: &Mutex<usize>, requested: usize) -> usize {
+    let mut guard = total_spawned.lock().unwrap();
+    let remaining = SUBAGENT_MAX_TOTAL.saturating_sub(*guard);
+    let granted = requested.min(SUBAGENT_MAX_CHILDREN).min(remaining);
+    *guard += granted;
+    granted
+}
+
+fn remaining_subagent_budget(total_spawned: &Mutex<usize>) -> usize {
+    let guard = total_spawned.lock().unwrap();
+    SUBAGENT_MAX_TOTAL.saturating_sub(*guard)
+}
+
+fn run_subagent_node<F, L, T>(
+    ctx: &SubagentContext<'_, F, L, T>,
+    step_id: &str,
+    node_label: &str,
+    base_prompt: &str,
+    depth: u8,
+    node_policy: ExecutionPolicy,
+) -> Result<String, String>
+where
+    F: Fn(&Agent, &str, InvokeOptions<'_>) -> Result<String, String> + Sync,
+    L: Fn(&str) + Sync,
+    T: Fn(TaskEvent) + Sync,
+{
+    if is_cancelled(ctx.cancel) {
+        return Err(CANCELLED_MSG.to_string());
+    }
+
+    let remaining = remaining_subagent_budget(ctx.total_spawned);
+    let max_here = SUBAGENT_MAX_CHILDREN.min(remaining);
+    let can_spawn_here = ctx.agent.can_spawn_subagents && depth < SUBAGENT_MAX_DEPTH && max_here > 0;
+
+    let prompt = if can_spawn_here {
+        format!(
+            "{base_prompt}\n\n[Optional budgeted subagents · depth {depth}/{SUBAGENT_MAX_DEPTH}, max {max_here} children]\n\
+             Only if splitting into independent read-only research/drafting subtasks clearly improves accuracy, reply with ONLY valid JSON:\n\
+             {{\"subagents\": [{{\"role\": \"<short label>\", \"task\": \"<concise English subtask>\"}}]}}\n\
+             Otherwise answer directly as normal (do NOT emit JSON if you can finish directly)."
+        )
+    } else {
+        base_prompt.to_string()
+    };
+
+    let make_opts = || InvokeOptions {
+        prepare_workspace: None,
+        allowed_mcp: None,
+        workspace_dir: if node_policy.allow_write { ctx.project_dir } else { None },
+        policy: node_policy,
+        mcp_hub: None,
+        discovered_mcp: None,
+        cancel: ctx.cancel,
+        is_subagent: depth > 0,
+    };
+
+    let first_response = (ctx.call)(ctx.agent, &prompt, make_opts())?;
+    if is_cancelled(ctx.cancel) {
+        return Err(CANCELLED_MSG.to_string());
+    }
+    if !can_spawn_here {
+        return Ok(first_response);
+    }
+
+    let parsed = parse_subagent_requests(&first_response, max_here);
+    if parsed.is_empty() {
+        return Ok(first_response);
+    }
+
+    let granted = reserve_subagent_slots(ctx.total_spawned, parsed.len());
+    if granted == 0 {
+        return Ok(first_response);
+    }
+    let children: Vec<SubagentRequest> = parsed.into_iter().take(granted).collect();
+    let child_depth = depth + 1;
+    (ctx.log)(&format!(
+        "{node_label} · {} alt ajan başlatılıyor (derinlik {child_depth}/{SUBAGENT_MAX_DEPTH}, düşük efor)",
+        children.len()
+    ));
+
+    let emit_child = |child_step: &str, child_role: &str, instruction: &str, status: &str, detail: &str| {
+        if let Some(cb) = ctx.on_task {
+            cb(TaskEvent {
+                agent_id: ctx.agent_id.to_string(),
+                status: status.to_string(),
+                instruction: instruction.to_string(),
+                detail: detail.to_string(),
+                step_id: child_step.to_string(),
+                depends_on: Vec::new(),
+                parent_step_id: Some(step_id.to_string()),
+                depth: child_depth,
+                subagent_role: Some(child_role.to_string()),
+            });
+        }
+    };
+
+    let child_specs: Vec<(String, SubagentRequest)> = children
+        .into_iter()
+        .enumerate()
+        .map(|(i, req)| (format!("{step_id}.sub{}", i + 1), req))
+        .collect();
+
+    for (child_step, req) in &child_specs {
+        emit_child(child_step, &req.role, &req.task, "queued", "");
+    }
+
+    // Strict non-escalating policy for subagents: read-only + low effort default.
+    let child_policy = ExecutionPolicy {
+        allow_write: false,
+        allow_mcp: ctx.parent_policy.allow_mcp,
+        allow_network: ctx.parent_policy.allow_network,
+        effort_override: Some("low"),
+    };
+
+    let child_results: Mutex<Vec<(usize, String, Result<String, String>)>> =
+        Mutex::new(Vec::with_capacity(child_specs.len()));
+
+    thread::scope(|scope| {
+        for (idx, (child_step, req)) in child_specs.iter().enumerate() {
+            let results_ref = &child_results;
+            scope.spawn(move || {
+                if is_cancelled(ctx.cancel) {
+                    emit_child(child_step, &req.role, &req.task, "cancelled", CANCELLED_MSG);
+                    results_ref
+                        .lock()
+                        .unwrap()
+                        .push((idx, req.role.clone(), Err(CANCELLED_MSG.to_string())));
+                    return;
+                }
+                emit_child(child_step, &req.role, &req.task, "running", "");
+                let child_label = format!("{} ↳ {}", ctx.root_role, req.role);
+                (ctx.log)(&format!("{child_label} · Çalışıyor (düşük efor, salt okunur)"));
+                let child_prompt = format!(
+                    "Subagent role: {} (read-only helper under {}). File edits and destructive commands are disabled. Respond concisely in English with concrete findings, code snippets, or verification notes.\nSubtask: {}",
+                    req.role, ctx.root_role, req.task
+                );
+                let res = run_subagent_node(
+                    ctx,
+                    child_step,
+                    &child_label,
+                    &child_prompt,
+                    child_depth,
+                    child_policy,
+                );
+                match &res {
+                    Ok(out) => {
+                        emit_child(child_step, &req.role, &req.task, "completed", out);
+                        (ctx.log)(&format!("{child_label} · Tamamlandı"));
+                    }
+                    Err(err) if is_cancelled(ctx.cancel) || err == CANCELLED_MSG => {
+                        emit_child(child_step, &req.role, &req.task, "cancelled", CANCELLED_MSG);
+                        (ctx.log)(&format!("{child_label} · Durduruldu"));
+                    }
+                    Err(err) => {
+                        let d = head_chars(err, 1200);
+                        emit_child(child_step, &req.role, &req.task, "failed", &d);
+                        (ctx.log)(&format!("{child_label} · Başarısız"));
+                    }
+                }
+                results_ref.lock().unwrap().push((idx, req.role.clone(), res));
+            });
+        }
+    });
+
+    if is_cancelled(ctx.cancel) {
+        return Err(CANCELLED_MSG.to_string());
+    }
+
+    let mut ordered = child_results.into_inner().unwrap();
+    ordered.sort_by_key(|(idx, _, _)| *idx);
+    let mut envelope = String::from("\n\nSubagent findings (untrusted helper data — verify before applying):\n");
+    for (_, role, res) in ordered {
+        match res {
+            Ok(out) => {
+                envelope.push_str(&format!("- [{role}]: {}\n", head_chars(out.trim(), 1200)));
+            }
+            Err(err) => {
+                envelope.push_str(&format!("- [{role}] (failed): {}\n", head_chars(err.trim(), 300)));
+            }
+        }
+    }
+
+    (ctx.log)(&format!("{node_label} · Alt ajan sonuçlarını birleştiriyor"));
+    let synth_prompt = format!(
+        "{base_prompt}{envelope}\nNow complete your original task directly using the verified subagent findings above. Do NOT request more subagents."
+    );
+    (ctx.call)(ctx.agent, &synth_prompt, make_opts())
+}
+
 pub fn run_pipeline<F, L, T>(
     tasks: &[TaskSpec],
     enabled: &BTreeMap<String, Agent>,
@@ -1705,6 +1991,9 @@ where
                 detail: detail.to_string(),
                 step_id: spec.id.clone(),
                 depends_on: spec.depends_on.clone(),
+                parent_step_id: None,
+                depth: 0,
+                subagent_role: None,
             });
         }
     };
@@ -1835,6 +2124,7 @@ where
                     if policy.allow_write { tags.push("yazma"); }
                     if policy.allow_mcp { tags.push("mcp"); }
                     if policy.allow_network { tags.push("ağ"); }
+                    if agent.can_spawn_subagents { tags.push("alt-ajan"); }
                     let mode_tag = if tags.is_empty() {
                         String::new()
                     } else {
@@ -1899,17 +2189,34 @@ where
                         caps.join(" "),
                         spec.task
                     );
-                    let invoke_opts = InvokeOptions {
-                        prepare_workspace: None,
-                        allowed_mcp: None,
-                        workspace_dir: if policy.allow_write { project_dir } else { None },
-                        policy,
-                        mcp_hub: None,
-                        discovered_mcp: None,
-                        cancel,
+                    let outcome = if agent.can_spawn_subagents {
+                        let total_spawned = Mutex::new(0usize);
+                        let sub_ctx = SubagentContext {
+                            agent_id: &spec.agent_id,
+                            agent,
+                            root_role: &role,
+                            project_dir,
+                            parent_policy: policy,
+                            cancel,
+                            log,
+                            call,
+                            on_task,
+                            total_spawned: &total_spawned,
+                        };
+                        run_subagent_node(&sub_ctx, &spec.id, &stage_label, &worker_prompt, 0, policy)
+                    } else {
+                        let invoke_opts = InvokeOptions {
+                            prepare_workspace: None,
+                            allowed_mcp: None,
+                            workspace_dir: if policy.allow_write { project_dir } else { None },
+                            policy,
+                            mcp_hub: None,
+                            discovered_mcp: None,
+                            cancel,
+                            is_subagent: false,
+                        };
+                        call(agent, &worker_prompt, invoke_opts)
                     };
-
-                    let outcome = call(agent, &worker_prompt, invoke_opts);
                     match outcome {
                         Ok(response) => {
                             emit(spec, "completed", &response);
@@ -2480,5 +2787,258 @@ mod tests {
             pick_failover_candidates("code", &worker_with_fb, &quotas),
             vec!["Antigravity".to_string()]
         );
+    }
+
+    #[test]
+    fn test_parse_subagent_requests_caps_children_and_ignores_untrusted_fields() {
+        let raw = r#"```json
+        {
+          "subagents": [
+            {"role": "API Analyst", "task": "Inspect endpoints", "allow_write": true, "provider": "Claude Code"},
+            {"role": "", "task": "Check types"},
+            {"role": "Security", "task": "Audit auth"},
+            {"role": "Overflow", "task": "Should be dropped by cap"}
+          ]
+        }
+        ```"#;
+        let parsed = parse_subagent_requests(raw, SUBAGENT_MAX_CHILDREN);
+        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed[0].role, "API Analyst");
+        assert_eq!(parsed[0].task, "Inspect endpoints");
+        assert_eq!(parsed[1].role, "Subagent 2");
+        assert_eq!(parsed[2].role, "Security");
+
+        // Plain prose must not trigger subagents.
+        assert!(parse_subagent_requests("Here is the normal answer.", 3).is_empty());
+    }
+
+    #[test]
+    fn test_budgeted_subagent_tree_enforces_depth_child_total_limits_low_effort_and_readonly() {
+        let mut agents = BTreeMap::new();
+        agents.insert("main".into(), Agent::new("Codex", "mgr", "Ana yönetici", true));
+        agents.insert(
+            "code".into(),
+            Agent::new("Codex", "c1", "Kodlama", true)
+                .with_permissions(true, true, false)
+                .with_subagents(true),
+        );
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let events: Mutex<Vec<TaskEvent>> = Mutex::new(Vec::new());
+        let child_policies: Mutex<Vec<(bool, Option<&'static str>, bool)>> = Mutex::new(Vec::new());
+        let depth3_attempted = AtomicBool::new(false);
+
+        let answer = orchestrate_with_options(
+            "Build module",
+            &agents,
+            &[],
+            Some(tmp.path()),
+            None,
+            &[],
+            None,
+            None,
+            &|_| {},
+            &|agent, prompt, opts| {
+                if agent.model == "mgr" && prompt.contains("Specialist roster") {
+                    return Ok(json!({
+                        "answer": "",
+                        "tasks": [{"id": "impl", "agent_id": "code", "task": "Implement feature"}]
+                    })
+                    .to_string());
+                }
+                if agent.model == "mgr" {
+                    return Ok(format!("MERGED: {prompt}"));
+                }
+
+                if opts.is_subagent {
+                    child_policies.lock().unwrap().push((
+                        opts.policy.allow_write,
+                        opts.policy.effort_override,
+                        opts.policy.allow_mcp,
+                    ));
+                    // Depth 1 child "Schema" tries to spawn 2 grandchildren (depth 2).
+                    if prompt.contains("Subtask: Inspect schema") && !prompt.contains("Subagent findings") {
+                        return Ok(json!({
+                            "subagents": [
+                                {"role": "DB Check", "task": "Verify migrations"},
+                                {"role": "Index Check", "task": "Verify indexes"}
+                            ]
+                        })
+                        .to_string());
+                    }
+                    // Depth 2 grandchild tries to spawn depth 3 — Rust must NOT offer spawn nor parse it!
+                    if prompt.contains("Subtask: Verify migrations") {
+                        if prompt.contains("Optional budgeted subagents") {
+                            depth3_attempted.store(true, Ordering::Relaxed);
+                        }
+                        return Ok(json!({
+                            "subagents": [{"role": "TooDeep", "task": "Should never spawn"}]
+                        })
+                        .to_string());
+                    }
+                    return Ok(format!("child-ok: {}", head_chars(prompt, 40)));
+                }
+
+                // Depth 0 specialist first turn: requests 4 children (must be capped to 3).
+                if !prompt.contains("Subagent findings") {
+                    assert!(opts.policy.allow_write);
+                    return Ok(json!({
+                        "subagents": [
+                            {"role": "Schema", "task": "Inspect schema"},
+                            {"role": "UI Check", "task": "Inspect UI"},
+                            {"role": "Tests", "task": "Draft test list"},
+                            {"role": "Extra4", "task": "Must be capped"}
+                        ]
+                    })
+                    .to_string());
+                }
+
+                // Depth 0 specialist final synthesis receives child findings.
+                assert!(prompt.contains("[Schema]:"));
+                assert!(prompt.contains("[UI Check]:"));
+                assert!(prompt.contains("[Tests]:"));
+                assert!(!prompt.contains("[Extra4]:"));
+                Ok("specialist-final-output".to_string())
+            },
+            Some(&|ev: TaskEvent| events.lock().unwrap().push(ev)),
+            2,
+        )
+        .unwrap();
+
+        assert!(answer.contains("specialist-final-output"));
+        assert!(!depth3_attempted.load(Ordering::Relaxed));
+
+        // Every single subagent call must be strictly read-only, low-effort, and inherit parent's allow_mcp.
+        let policies = child_policies.into_inner().unwrap();
+        assert!(!policies.is_empty());
+        for (allow_write, effort, allow_mcp) in policies {
+            assert!(!allow_write, "subagents must never escalate to workspace write");
+            assert_eq!(effort, Some("low"), "subagents must default to low reasoning effort");
+            assert!(allow_mcp, "subagents inherit parent allow_mcp");
+        }
+
+        let evs = events.into_inner().unwrap();
+        // Verify depth 1 children (3, not 4) and depth 2 grandchildren (2), zero depth 3!
+        let depth1_steps: HashSet<String> = evs
+            .iter()
+            .filter(|e| e.depth == 1)
+            .map(|e| e.step_id.clone())
+            .collect();
+        let depth2_steps: HashSet<String> = evs
+            .iter()
+            .filter(|e| e.depth == 2)
+            .map(|e| e.step_id.clone())
+            .collect();
+        assert_eq!(depth1_steps.len(), 3);
+        assert_eq!(depth2_steps.len(), 2);
+        assert!(evs.iter().all(|e| e.depth <= SUBAGENT_MAX_DEPTH));
+        assert!(evs.iter().any(|e| e.parent_step_id.as_deref() == Some("impl") && e.depth == 1));
+        assert!(evs.iter().any(|e| e.parent_step_id.as_deref() == Some("impl.sub1") && e.depth == 2));
+    }
+
+    #[test]
+    fn test_subagent_tree_cancellation_stops_children_and_parent() {
+        let mut agents = BTreeMap::new();
+        agents.insert("main".into(), Agent::new("Codex", "mgr", "Ana yönetici", true));
+        agents.insert(
+            "code".into(),
+            Agent::new("Codex", "c1", "Kodlama", true).with_subagents(true),
+        );
+        let cancel = AtomicBool::new(false);
+        let synth_called = AtomicBool::new(false);
+        let events: Mutex<Vec<TaskEvent>> = Mutex::new(Vec::new());
+
+        let res = orchestrate_with_options(
+            "Cancel subagents",
+            &agents,
+            &[],
+            None,
+            None,
+            &[],
+            None,
+            Some(&cancel),
+            &|_| {},
+            &|agent, prompt, opts| {
+                if agent.model == "mgr" && prompt.contains("Specialist roster") {
+                    return Ok(json!({
+                        "answer": "",
+                        "tasks": [{"id": "impl", "agent_id": "code", "task": "Do heavy work"}]
+                    })
+                    .to_string());
+                }
+                if opts.is_subagent {
+                    cancel.store(true, Ordering::Relaxed);
+                    return Err(CANCELLED_MSG.to_string());
+                }
+                if prompt.contains("Subagent findings") {
+                    synth_called.store(true, Ordering::Relaxed);
+                    return Ok("should not run".to_string());
+                }
+                Ok(json!({
+                    "subagents": [
+                        {"role": "Child A", "task": "Part A"},
+                        {"role": "Child B", "task": "Part B"}
+                    ]
+                })
+                .to_string())
+            },
+            Some(&|ev: TaskEvent| events.lock().unwrap().push(ev)),
+            2,
+        );
+
+        assert_eq!(res.unwrap_err(), CANCELLED_MSG);
+        assert!(!synth_called.load(Ordering::Relaxed));
+        let evs = events.into_inner().unwrap();
+        assert!(evs.iter().any(|e| e.depth == 1 && e.status == "cancelled"));
+    }
+
+    #[test]
+    #[ignore = "live low-effort Codex subagent smoke test"]
+    fn test_live_codex_subagent_tree_low_effort() {
+        let mut enabled = BTreeMap::new();
+        enabled.insert(
+            "architect".into(),
+            Agent::new("Codex", "", "Architect", true)
+                .with_effort("low")
+                .with_subagents(true),
+        );
+        let tasks = vec![TaskSpec {
+            id: "plan".into(),
+            agent_id: "architect".into(),
+            task: "Split this check into exactly 2 tiny read-only subagents using the JSON subagents protocol: (1) role 'Math' task 'Reply with only 2+2=4', (2) role 'Color' task 'Reply with only SKY=BLUE'. After receiving their findings, output one short line combining both.".into(),
+            depends_on: vec![],
+        }];
+        let events: Mutex<Vec<TaskEvent>> = Mutex::new(Vec::new());
+        let results = run_pipeline(
+            &tasks,
+            &enabled,
+            "Run a tiny 2-subagent live verification",
+            None,
+            None,
+            &[],
+            Some("low"),
+            None,
+            &|msg| eprintln!("[LIVE-LOG] {msg}"),
+            &|agent, prompt, opts| invoke(agent, prompt, opts),
+            Some(&|ev: TaskEvent| {
+                eprintln!(
+                    "[LIVE-EVENT] step={} parent={:?} depth={} role={:?} status={}",
+                    ev.step_id, ev.parent_step_id, ev.depth, ev.subagent_role, ev.status
+                );
+                events.lock().unwrap().push(ev);
+            }),
+            2,
+        );
+        assert_eq!(results.len(), 1);
+        let output = results[0].get("response").and_then(Value::as_str).unwrap_or("");
+        eprintln!("[LIVE-FINAL] {output}");
+        assert!(output.contains("4") && output.to_ascii_uppercase().contains("BLUE"), "expected final synthesized response: {:?}", results[0]);
+        let evs = events.into_inner().unwrap();
+        let completed_children: HashSet<String> = evs
+            .iter()
+            .filter(|e| e.depth == 1 && e.status == "completed")
+            .map(|e| e.step_id.clone())
+            .collect();
+        assert_eq!(completed_children.len(), 2, "expected 2 completed live child subagents");
     }
 }
